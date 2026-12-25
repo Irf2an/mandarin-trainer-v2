@@ -1,0 +1,16 @@
+{
+  "host": "127.0.0.1",
+  "port": 8000,
+  "asr_backend": "sensevoice",
+  "whisper_model": "small",
+  "whisper_language": null,
+  "llm_backend": "groq",
+  "llm_base_url": "http://127.0.0.1:8080/v1",
+  "llm_model": "qwen4-35b-a3b-ora-2",
+  "groq_model": "llama-3.3-70b-versatile",
+  "groq_api_key": "",
+  "tts_backend": "neutts",
+  "tts_voice": "wei",
+  "tts_rate": 1.0,
+  "history_turns": 8
+}

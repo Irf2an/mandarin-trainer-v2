@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Language Learner · Mandarin Conversation Practice</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="wrap header-inner">
+      <div class="brand">
+        <span class="logo">🗣️</span>
+        <div>
+          <h1>Language Learner</h1>
+          <p class="tagline">Mandarin conversation practice · v2</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="vocab-btn" class="ghost-btn" title="View your vocabulary bank">📚 Vocab</button>
+        <button id="history-btn" class="ghost-btn" title="Browse past sessions">🕘 History</button>
+        <button id="clear-btn" class="ghost-btn" title="Start a new conversation">New chat</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Status bar -->
+  <div id="statusbar" class="statusbar wrap" title="Click to refresh status">
+    <div class="status-item" id="st-llm">
+      <span class="dot"></span><span class="label">LLM</span><span class="detail"></span>
+    </div>
+    <div class="status-item" id="st-asr">
+      <span class="dot"></span><span class="label">ASR</span><span class="detail"></span>
+    </div>
+    <div class="status-item" id="st-tts">
+      <span class="dot"></span><span class="label">TTS</span><span class="detail"></span>
+    </div>
+    <div class="status-item" id="st-ffmpeg">
+      <span class="dot"></span><span class="label">ffmpeg</span><span class="detail"></span>
+    </div>
+    <span class="refresh-hint">click to refresh</span>
+  </div>
+
+  <main class="wrap">
+    <!-- Controls -->
+    <section class="controls">
+      <div class="field">
+        <label for="scenario">Scenario</label>
+        <select id="scenario">
+          <option value="free_talk">💬 Free talk</option>
+          <option value="restaurant">🍜 Restaurant</option>
+          <option value="taxi">🚕 Taxi / transport</option>
+          <option value="hotel">🏨 Hotel check-in</option>
+          <option value="shopping">🛍️ Shopping / market</option>
+          <option value="airport">✈️ Airport</option>
+          <option value="emergency">🆘 Emergency / help</option>
+          <option value="directions">🗺️ Directions</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label>Coaching</label>
+        <div class="seg" id="mode-seg">
+          <button data-mode="gentle" class="active">Gentle</button>
+          <button data-mode="strict">Strict</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="rate">Speed <span id="rate-val" class="rate-val">1.0×</span></label>
+        <input type="range" id="rate" min="0.5" max="2.0" step="0.05" value="1.0" />
+      </div>
+
+      <div class="field">
+        <label for="tts-voice">Voice</label>
+        <select id="tts-voice">
+          <option value="wei">Wei (male)</option>
+          <option value="mei">Mei (female)</option>
+          <option value="hao">Hao (male)</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- Messages -->
+    <section id="messages" class="messages" aria-live="polite"></section>
+
+    <!-- Composer -->
+    <section class="composer">
+      <button id="record-btn" class="record-btn" title="Talk: press to record, press again to stop">
+        <span class="mic-icon">🎙️</span>
+        <span class="rec-label">Talk</span>
+      </button>
+      <div class="text-row">
+        <input id="text-input" type="text" autocomplete="off"
+               placeholder="Type in Chinese, pinyin, or English…" />
+        <button id="send-btn" class="send-btn">Send</button>
+      </div>
+      <div id="hint" class="hint">
+        Press the mic and speak Mandarin (or English). Everything runs on your machine — no internet needed (except Groq LLM if enabled).
+      </div>
+    </section>
+  </main>
+
+  <!-- Vocabulary panel -->
+  <div id="vocab-panel" class="side-panel hidden">
+    <div class="panel-header">
+      <h2>📚 Your Vocabulary Bank</h2>
+      <button class="panel-close" data-closes="vocab-panel">✕</button>
+    </div>
+    <div class="panel-body" id="vocab-list">
+      <p class="panel-empty">No words yet — start a conversation!</p>
+    </div>
+  </div>
+
+  <!-- History panel -->
+  <div id="history-panel" class="side-panel hidden">
+    <div class="panel-header">
+      <h2>🕘 Past Sessions</h2>
+      <button class="panel-close" data-closes="history-panel">✕</button>
+    </div>
+    <div class="panel-body" id="session-list">
+      <p class="panel-empty">No sessions yet.</p>
+    </div>
+  </div>
+
+  <!-- Panel backdrop -->
+  <div id="panel-backdrop" class="panel-backdrop hidden"></div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
