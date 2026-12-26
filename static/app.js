@@ -1,8 +1,7 @@
 /* ==========================================================================
-   Language Learner v2 — frontend logic
+   Language Learner v2.1 — frontend logic
    mic -> /api/transcribe -> /api/chat -> /api/tts -> speaker
-   New: vocabulary table, persistent history, speed control, panel UI
-   Bugs fixed: mic button, send button, TTS file leak (server-side)
+   Voice output: NeuTTS (local) / Edge TTS (online) / browser speechSynthesis
    ========================================================================== */
 
 "use strict";
@@ -12,83 +11,161 @@ const $ = (sel) => document.querySelector(sel);
 // ---------------------------------------------------------------------------
 // Elements
 // ---------------------------------------------------------------------------
-const messagesEl   = $("#messages");
-const recordBtn    = $("#record-btn");
-const recLabel     = recordBtn.querySelector(".rec-label");
-const micIcon      = recordBtn.querySelector(".mic-icon");
-const textInput    = $("#text-input");
-const sendBtn      = $("#send-btn");
-const scenarioSel  = $("#scenario");
-const modeSeg      = $("#mode-seg");
-const rateSlider   = $("#rate");
-const rateVal      = $("#rate-val");
-const ttsVoiceSel  = $("#tts-voice");
-const statusbar    = $("#statusbar");
-const toastEl      = $("#toast");
-const clearBtn     = $("#clear-btn");
-const vocabBtn     = $("#vocab-btn");
-const historyBtn   = $("#history-btn");
-const backdrop     = $("#panel-backdrop");
+const messagesEl    = $("#messages");
+const recordBtn     = $("#record-btn");
+const recLabel      = recordBtn.querySelector(".rec-label");
+const micIcon       = recordBtn.querySelector(".mic-icon");
+const textInput     = $("#text-input");
+const sendBtn       = $("#send-btn");
+const scenarioSel   = $("#scenario");
+const modeSeg       = $("#mode-seg");
+const rateSlider    = $("#rate");
+const rateVal       = $("#rate-val");
+const ttsVoiceSel   = $("#tts-voice");
+const statusbar     = $("#statusbar");
+const toastEl       = $("#toast");
+const clearBtn      = $("#clear-btn");
+const vocabBtn      = $("#vocab-btn");
+const historyBtn    = $("#history-btn");
+const settingsBtn   = $("#settings-btn");
+const backdrop      = $("#panel-backdrop");
+
+// Settings form
+const setLlmBackend  = $("#set-llm-backend");
+const setGroqModel   = $("#set-groq-model");
+const setGroqKey     = $("#set-groq-key");
+const setGroqClear   = $("#set-groq-clear");
+const setGroqKeyState = $("#set-groq-key-state");
+const setLlmBaseUrl  = $("#set-llm-base-url");
+const setLlmModel    = $("#set-llm-model");
+const setAsrBackend  = $("#set-asr-backend");
+const setWhisperModel = $("#set-whisper-model");
+const setWhisperLang = $("#set-whisper-lang");
+const setTtsBackend  = $("#set-tts-backend");
+const setTtsNote     = $("#set-tts-note");
+const setAutoSpeak   = $("#set-auto-speak");
+const settingsSave   = $("#settings-save");
+const setTestVoice   = $("#set-test-voice");
+const settingsStatus = $("#settings-status");
+const groqFields     = $("#groq-fields");
+const localFields    = $("#local-fields");
+
+// ---------------------------------------------------------------------------
+// Reference data
+// ---------------------------------------------------------------------------
+const VOICE_CATALOG = {
+  neutts: [
+    { id: "wei", label: "Wei (male)" },
+    { id: "mei", label: "Mei (female)" },
+    { id: "hao", label: "Hao (male)" },
+  ],
+  edge: [
+    { id: "xiaoxiao", label: "Xiaoxiao (female)" },
+    { id: "xiaoyi", label: "Xiaoyi (female)" },
+    { id: "yunxi", label: "Yunxi (male)" },
+    { id: "yunjian", label: "Yunjian (male)" },
+    { id: "yunyang", label: "Yunyang (male)" },
+    { id: "xiaobei", label: "Xiaobei (female, NE accent)" },
+  ],
+  browser: [],
+};
+
+const TTS_NOTES = {
+  neutts:
+    "Runs on your CPU and works offline after the one-time model download (~80 MB). " +
+    "First use needs you to accept the license at huggingface.co/neuphonic/neutts-mini-1 and run " +
+    "`hf auth login` (or set HF_TOKEN). If it fails, replies fall back to your browser voice.",
+  edge:
+    "Microsoft neural Mandarin voices — the most natural option, but needs internet. " +
+    "Speed is adjusted naturally by the voice itself.",
+  browser:
+    "Uses your browser / OS built-in Mandarin voice. No downloads, no internet " +
+    "(availability depends on your system).",
+};
+
+const SCENARIO_LABELS = {
+  free_talk: "💬 Free talk",
+  restaurant: "🍜 Restaurant",
+  taxi: "🚕 Taxi / transport",
+  hotel: "🏨 Hotel check-in",
+  shopping: "🛍️ Shopping / market",
+  airport: "✈️ Airport",
+  emergency: "🆘 Emergency / help",
+  directions: "🗺️ Directions",
+};
+
+const MODE_LABELS = { gentle: "Gentle", strict: "Strict" };
 
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-const LS_KEY = "ll-settings-v2";
+const PREFS_KEY = "ll-prefs-v2";
 
 const state = {
-  scenario:  "free_talk",
-  mode:      "gentle",
-  rate:      1.0,
-  ttsVoice:  "wei",
-  history:   [],   // [{role, content}]
-  sessionId: null,
-  recording: false,
-  busy:      false,
+  scenario:   "free_talk",
+  mode:       "gentle",
+  rate:       1.0,
+  autoSpeak:  true,
+  ttsBackend: "neutts",      // from server settings
+  ttsVoice:   "wei",         // NeuTTS voice
+  edgeVoice:  "xiaoxiao",    // Edge TTS voice
+  history:    [],            // [{role, content}] — prior turns only
+  sessionId:  null,
+  recording:  false,
+  busy:       false,
+  server:     null,          // last /api/settings payload
 };
 
-function loadSettings() {
+function loadPrefs() {
   try {
-    const saved = JSON.parse(localStorage.getItem(LS_KEY) || "{}");
-    if (saved.scenario) state.scenario = saved.scenario;
-    if (["gentle","strict"].includes(saved.mode)) state.mode = saved.mode;
-    if (saved.rate >= 0.5 && saved.rate <= 2.0) state.rate = saved.rate;
-    if (["wei","mei","hao"].includes(saved.ttsVoice)) state.ttsVoice = saved.ttsVoice;
+    const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+    if (saved.scenario && [...scenarioSel.options].some(o => o.value === saved.scenario)) {
+      state.scenario = saved.scenario;
+    }
+    if (["gentle", "strict"].includes(saved.mode)) state.mode = saved.mode;
+    if (typeof saved.rate === "number" && saved.rate >= 0.5 && saved.rate <= 2.0) state.rate = saved.rate;
+    if (typeof saved.autoSpeak === "boolean") state.autoSpeak = saved.autoSpeak;
+    if (typeof saved.sessionId === "string" && saved.sessionId) state.sessionId = saved.sessionId;
   } catch (_) {}
 
-  scenarioSel.value  = state.scenario;
-  rateSlider.value   = state.rate;
-  rateVal.textContent = `${state.rate.toFixed(2)}×`;
-  ttsVoiceSel.value  = state.ttsVoice;
-  modeSeg.querySelectorAll("button").forEach((b) =>
+  scenarioSel.value = state.scenario;
+  modeSeg.querySelectorAll("button").forEach(b =>
     b.classList.toggle("active", b.dataset.mode === state.mode));
+  rateSlider.value = String(state.rate);
+  rateVal.textContent = `${state.rate.toFixed(2)}×`;
+  setAutoSpeak.checked = state.autoSpeak;
 }
 
-function saveSettings() {
-  localStorage.setItem(LS_KEY, JSON.stringify({
-    scenario: state.scenario,
-    mode:     state.mode,
-    rate:     state.rate,
-    ttsVoice: state.ttsVoice,
-  }));
-}
-
-// ---------------------------------------------------------------------------
-// Session management
-// ---------------------------------------------------------------------------
-async function ensureSession() {
-  if (state.sessionId) return state.sessionId;
+function savePrefs() {
   try {
-    const resp = await fetch("/api/sessions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scenario: state.scenario }),
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      state.sessionId = data.session_id;
+    localStorage.setItem(PREFS_KEY, JSON.stringify({
+      scenario:  state.scenario,
+      mode:      state.mode,
+      rate:      state.rate,
+      autoSpeak: state.autoSpeak,
+      sessionId: state.sessionId,
+    }));
+  } catch (_) {}
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+async function readError(resp, fallback) {
+  try {
+    const data = await resp.json();
+    if (typeof data.detail === "string" && data.detail) return data.detail;
+    if (Array.isArray(data.detail)) {
+      return data.detail.map(d => d.msg || JSON.stringify(d)).join("; ") || fallback;
     }
   } catch (_) {}
-  return state.sessionId;
+  return fallback;
+}
+
+function parseServerDate(value) {
+  if (!value) return new Date();
+  const d = new Date(value.replace(" ", "T") + "Z");
+  return isNaN(d.getTime()) ? new Date() : d;
 }
 
 // ---------------------------------------------------------------------------
@@ -100,7 +177,73 @@ function showToast(message, isError = false) {
   toastEl.classList.toggle("err", isError);
   toastEl.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 4000);
+  toastTimer = setTimeout(() => toastEl.classList.add("hidden"), isError ? 7000 : 4000);
+}
+
+// ---------------------------------------------------------------------------
+// Server settings
+// ---------------------------------------------------------------------------
+function currentVoice(backend = state.ttsBackend) {
+  if (backend === "edge") return state.edgeVoice;
+  if (backend === "neutts") return state.ttsVoice;
+  return undefined;
+}
+
+function applyServerSettings(s) {
+  state.server = s;
+  state.ttsBackend = ["neutts", "edge", "browser"].includes(s.tts_backend) ? s.tts_backend : "neutts";
+  state.ttsVoice = s.tts_voice || "wei";
+  state.edgeVoice = s.edge_voice || "xiaoxiao";
+  browserFallbackNotified = false;
+  renderVoiceSelect();
+}
+
+async function loadServerSettings() {
+  try {
+    const resp = await fetch("/api/settings");
+    if (!resp.ok) throw new Error(`settings ${resp.status}`);
+    applyServerSettings(await resp.json());
+  } catch (_) {
+    renderVoiceSelect();
+  }
+}
+
+function renderVoiceSelect() {
+  const backend = state.ttsBackend;
+  const list = VOICE_CATALOG[backend] || [];
+  ttsVoiceSel.innerHTML = "";
+  if (!list.length) {
+    const opt = document.createElement("option");
+    opt.value = "system";
+    opt.textContent = "System voice";
+    ttsVoiceSel.appendChild(opt);
+    ttsVoiceSel.disabled = true;
+    return;
+  }
+  ttsVoiceSel.disabled = false;
+  list.forEach(v => {
+    const opt = document.createElement("option");
+    opt.value = v.id;
+    opt.textContent = v.label;
+    ttsVoiceSel.appendChild(opt);
+  });
+  ttsVoiceSel.value = backend === "edge" ? state.edgeVoice : state.ttsVoice;
+  if (ttsVoiceSel.selectedIndex < 0) ttsVoiceSel.selectedIndex = 0;
+}
+
+async function pushSetting(patch) {
+  try {
+    const resp = await fetch("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!resp.ok) throw new Error(await readError(resp, `settings ${resp.status}`));
+    applyServerSettings(await resp.json());
+    refreshHealth();
+  } catch (err) {
+    showToast(`Could not save setting: ${err.message}`, true);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -110,7 +253,7 @@ function setStatus(itemId, level, detail) {
   const item = $(itemId);
   if (!item) return;
   const dot = item.querySelector(".dot");
-  dot.classList.remove("ok","warn","err");
+  dot.classList.remove("ok", "warn", "err");
   dot.classList.add(level);
   const detailEl = item.querySelector(".detail");
   if (detailEl) detailEl.textContent = detail;
@@ -125,47 +268,56 @@ async function refreshHealth() {
     // LLM
     if (h.llm_backend === "groq") {
       setStatus("#st-llm", h.groq_key_set ? "ok" : "err",
-        h.groq_key_set ? `Groq · ${h.groq_model}` : "Groq key not set");
+        h.groq_key_set ? `Groq · ${h.groq_model}` : "Groq key not set — open Settings");
+    } else if (!h.llm_reachable) {
+      setStatus("#st-llm", "err", "local LLM not running");
+    } else if (!h.llm_models.includes(h.llm_model)) {
+      setStatus("#st-llm", "warn", `up · model missing: ${h.llm_model}`);
     } else {
-      if (!h.llm_reachable) {
-        setStatus("#st-llm", "err", "local LLM not running");
-      } else if (!h.llm_models.includes(h.llm_model)) {
-        setStatus("#st-llm", "warn", `up · model missing: ${h.llm_model}`);
-      } else {
-        setStatus("#st-llm", "ok", h.llm_model);
-      }
+      setStatus("#st-llm", "ok", h.llm_model);
     }
 
     // ASR
     if (h.asr_backend === "sensevoice") {
-      setStatus("#st-asr", h.sensevoice_error ? "warn" : "ok",
-        h.sensevoice_error ? `SenseVoice err · whisper fallback` :
-        h.sensevoice_loaded ? "SenseVoice loaded" : "SenseVoice ready");
-    } else {
-      if (h.whisper_error) {
-        setStatus("#st-asr", "err", h.whisper_error);
+      if (!h.sensevoice_installed) {
+        setStatus("#st-asr", "warn", "not installed (lite mode)");
+      } else if (h.sensevoice_error) {
+        setStatus("#st-asr", "warn", "SenseVoice error · Whisper fallback");
       } else {
         setStatus("#st-asr", "ok",
-          `Whisper ${h.whisper_model} · ${h.whisper_loaded ? "loaded" : "ready"}`);
+          h.sensevoice_loaded ? "SenseVoice loaded" : "SenseVoice · loads on first use");
       }
+    } else if (!h.whisper_installed) {
+      setStatus("#st-asr", "warn", "faster-whisper not installed");
+    } else if (h.whisper_error) {
+      setStatus("#st-asr", "err", "Whisper error (see server console)");
+    } else {
+      setStatus("#st-asr", "ok",
+        `Whisper ${h.whisper_model} · ${h.whisper_loaded ? "loaded" : "loads on first use"}`);
     }
 
     // TTS
     if (h.tts_backend === "neutts") {
-      setStatus("#st-tts", h.neutts_error ? "warn" : "ok",
-        h.neutts_error ? "NeuTTS err · MOSS fallback" :
-        h.neutts_loaded ? "NeuTTS loaded" : "NeuTTS ready");
+      if (h.neutts_error) {
+        setStatus("#st-tts", "warn", "NeuTTS error · browser fallback");
+      } else if (!h.neutts_installed) {
+        setStatus("#st-tts", "warn", "NeuTTS not installed · browser fallback");
+      } else {
+        setStatus("#st-tts", "ok",
+          h.neutts_loaded ? "NeuTTS loaded" : "NeuTTS · downloads on first use");
+      }
+    } else if (h.tts_backend === "edge") {
+      setStatus("#st-tts", h.edge_tts_installed ? "ok" : "warn",
+        h.edge_tts_installed ? "Edge TTS · online" : "Edge TTS not installed");
     } else {
-      setStatus("#st-tts", h.moss_voices?.length ? "ok" : "warn",
-        h.moss_voices?.length ? "MOSS ready" : "MOSS not ready");
+      setStatus("#st-tts", "ok", "Browser voice");
     }
 
-    // ffmpeg
-    setStatus("#st-ffmpeg", h.ffmpeg_found ? "ok" : "err",
-      h.ffmpeg_found ? "on PATH" : "not found");
-
+    // ffmpeg (only needed by the Whisper fallback)
+    setStatus("#st-ffmpeg", h.ffmpeg_found ? "ok" : "warn",
+      h.ffmpeg_found ? "on PATH" : "not found (optional)");
   } catch (_) {
-    ["#st-llm","#st-asr","#st-tts","#st-ffmpeg"].forEach(id =>
+    ["#st-llm", "#st-asr", "#st-tts", "#st-ffmpeg"].forEach(id =>
       setStatus(id, "err", "server offline"));
   }
 }
@@ -197,6 +349,66 @@ function addThinking(label) {
   return el;
 }
 
+function buildWordTable(words, showCount = false) {
+  const wrap = document.createElement("div");
+  wrap.className = "word-table-wrap";
+  const table = document.createElement("table");
+  table.className = "word-table";
+
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  const headers = ["汉字", "Pīnyīn", "English"].concat(showCount ? ["Seen"] : []);
+  headers.forEach(text => {
+    const th = document.createElement("th");
+    th.textContent = text;
+    headRow.appendChild(th);
+  });
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+
+  const tbody = document.createElement("tbody");
+  words.forEach(w => {
+    const tr = document.createElement("tr");
+    const cells = [
+      [w && w.zh, "wt-zh"],
+      [w && w.pinyin, "wt-py"],
+      [w && w.en, "wt-en"],
+    ];
+    if (showCount) cells.push([`${(w && w.seen_count) ?? 1}×`, "wt-count"]);
+    cells.forEach(([value, cls]) => {
+      const td = document.createElement("td");
+      td.className = cls;
+      const text = value == null ? "" : String(value);
+      if (cls === "wt-zh" && text.trim()) {
+        // Click (or keyboard-activate) a word to hear just that word.
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "word-speak";
+        btn.dataset.swapLabel = "false";   // keep the word visible while synthesis runs
+        btn.title = `Hear “${text}”`;
+        btn.setAttribute("aria-label", `Hear ${text} pronounced`);
+        const wordSpan = document.createElement("span");
+        wordSpan.className = "word-speak-text";
+        wordSpan.textContent = text;
+        const icon = document.createElement("span");
+        icon.className = "word-speak-icon";
+        icon.setAttribute("aria-hidden", "true");
+        icon.textContent = "🔊";
+        btn.append(wordSpan, icon);
+        btn.addEventListener("click", () => playTts(text, btn));
+        td.appendChild(btn);
+      } else {
+        td.textContent = text;
+      }
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  wrap.appendChild(table);
+  return wrap;
+}
+
 function addAssistantMessage(reply) {
   const msg = document.createElement("div");
   msg.className = "msg assistant";
@@ -226,33 +438,20 @@ function addAssistantMessage(reply) {
     msg.appendChild(note);
   }
 
-  // Vocabulary table
-  if (reply.words && reply.words.length > 0) {
-    const wordBox = document.createElement("div");
-    wordBox.className = "word-table-wrap";
-    const table = document.createElement("table");
-    table.className = "word-table";
-    table.innerHTML = `<thead><tr><th>汉字</th><th>Pínyin</th><th>English</th></tr></thead>`;
-    const tbody = document.createElement("tbody");
-    reply.words.forEach(w => {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `<td class="wt-zh">${w.zh}</td><td class="wt-py">${w.pinyin}</td><td class="wt-en">${w.en}</td>`;
-      tbody.appendChild(tr);
-    });
-    table.appendChild(tbody);
-    wordBox.appendChild(table);
-    msg.appendChild(wordBox);
+  if (Array.isArray(reply.words) && reply.words.length > 0) {
+    msg.appendChild(buildWordTable(reply.words));
   }
 
-  // Replay button
-  const actions = document.createElement("div");
-  actions.className = "msg-actions";
-  const replayBtn = document.createElement("button");
-  replayBtn.className = "replay-btn";
-  replayBtn.textContent = "🔊 Replay";
-  replayBtn.addEventListener("click", () => playTts(reply.zh, replayBtn));
-  actions.appendChild(replayBtn);
-  msg.appendChild(actions);
+  if (reply.zh) {
+    const actions = document.createElement("div");
+    actions.className = "msg-actions";
+    const replayBtn = document.createElement("button");
+    replayBtn.className = "replay-btn";
+    replayBtn.textContent = "🔊 Replay";
+    replayBtn.addEventListener("click", () => playTts(reply.zh, replayBtn));
+    actions.appendChild(replayBtn);
+    msg.appendChild(actions);
+  }
 
   messagesEl.appendChild(msg);
   scrollToBottom();
@@ -265,7 +464,7 @@ function showIntro() {
   msg.innerHTML =
     '<div class="zh">你好！</div>' +
     '<div class="pinyin">nǐ hǎo!</div>' +
-    '<div class="en">Hi! Press the mic and speak Mandarin (or English). ' +
+    '<div class="en">Hi! Press the mic and speak Mandarin (or English), or just type. ' +
     "I'll reply in Chinese with pinyin, translation, and a vocabulary table. " +
     'Pick a scenario above to practise something specific.</div>';
   messagesEl.appendChild(msg);
@@ -275,53 +474,173 @@ function showIntro() {
 // TTS playback
 // ---------------------------------------------------------------------------
 let currentAudio = null;
+let currentAudioUrl = null;
+let ttsSeq = 0;
+let browserFallbackNotified = false;
 
-async function playTts(text, btn) {
-  if (!text) return;
-  if (btn) { btn.disabled = true; btn.textContent = "🔊 …"; }
+function stopPlayback() {
+  ttsSeq++;
+  if (currentAudio) {
+    try { currentAudio.pause(); } catch (_) {}
+    currentAudio = null;
+  }
+  if (currentAudioUrl) {
+    URL.revokeObjectURL(currentAudioUrl);
+    currentAudioUrl = null;
+  }
   try {
-    const resp = await fetch("/api/tts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, voice: state.ttsVoice, rate: state.rate }),
-    });
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  } catch (_) {}
+}
+
+function pickZhVoice() {
+  if (!("speechSynthesis" in window)) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  // Voices may not be loaded yet (returns empty list briefly) — treat as "unknown".
+  if (!voices.length) return undefined;
+  const zh = voices.filter(v => /^zh(\b|[-_])/i.test(v.lang || ""));
+  if (!zh.length) return null;
+  return (
+    zh.find(v => /zh[-_]CN/i.test(v.lang) && /xiaoxiao|natural|online/i.test(v.name)) ||
+    zh.find(v => /zh[-_]CN/i.test(v.lang)) ||
+    zh[0]
+  );
+}
+
+function browserSpeak(text, rate) {
+  if (!("speechSynthesis" in window)) return false;
+  const voice = pickZhVoice();
+  if (voice === null) return false;
+  const utter = new SpeechSynthesisUtterance(text);
+  if (voice) utter.voice = voice;
+  utter.lang = (voice && voice.lang) || "zh-CN";
+  utter.rate = Math.min(2.0, Math.max(0.5, Number(rate) || 1.0));
+  try {
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+  } catch (_) {
+    return false;
+  }
+  return true;
+}
+
+async function playTts(text, btn, override) {
+  if (!text || !text.trim()) return;
+  const opts = override || {};
+  const backend = opts.backend || state.ttsBackend;
+  const rate = opts.rate != null ? opts.rate : state.rate;
+  const voice = opts.voice !== undefined ? opts.voice : currentVoice(backend);
+
+  stopPlayback();
+  const seq = ttsSeq;
+  const original = btn ? btn.textContent : "";
+  const swapLabel = !btn || btn.dataset.swapLabel !== "false";
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add("loading");
+    if (swapLabel) btn.textContent = "🔊 …";
+  }
+
+  try {
+    if (backend === "browser") {
+      if (!browserSpeak(text, rate)) {
+        showToast("No Mandarin browser voice found. Choose NeuTTS or Edge TTS in Settings.", true);
+      }
+      return;
+    }
+
+    let resp;
+    try {
+      resp = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, backend, voice, rate }),
+      });
+    } catch (_) {
+      throw new Error("Cannot reach the server for speech.");
+    }
     if (!resp.ok) {
-      let detail = `TTS failed (${resp.status})`;
-      try { detail = (await resp.json()).detail || detail; } catch (_) {}
-      throw new Error(detail);
+      throw new Error(await readError(resp, `TTS failed (${resp.status})`));
     }
     const blob = await resp.blob();
-    if (currentAudio) {
-      currentAudio.pause();
-      URL.revokeObjectURL(currentAudio.src);
-    }
-    currentAudio = new Audio(URL.createObjectURL(blob));
-    currentAudio.play();
+    if (seq !== ttsSeq) return;   // stopped or superseded while downloading
+
+    const url = URL.createObjectURL(blob);
+    currentAudioUrl = url;
+    const audio = new Audio(url);
+    currentAudio = audio;
+    audio.preservesPitch = true;
+    // NeuTTS renders at natural speed; slow down / speed up at playback time.
+    if (backend !== "edge") audio.playbackRate = Math.min(2.0, Math.max(0.5, Number(rate) || 1.0));
+    audio.addEventListener("ended", () => {
+      if (currentAudioUrl === url) {
+        URL.revokeObjectURL(url);
+        currentAudioUrl = null;
+        currentAudio = null;
+      }
+    });
+    await audio.play();
   } catch (err) {
-    showToast(err.message, true);
+    if (seq !== ttsSeq) return;   // user stopped playback, not a failure
+    if (err && err.name === "NotAllowedError") {
+      showToast("Browser blocked autoplay — press 🔊 Replay to hear it.");
+      return;
+    }
+    // Final fallback: browser's built-in Mandarin voice
+    if (browserSpeak(text, rate)) {
+      if (!browserFallbackNotified) {
+        browserFallbackNotified = true;
+        const reason = String(err && err.message || "unavailable").slice(0, 120);
+        showToast(`Server TTS unavailable — using your browser voice. (${reason})`);
+      }
+      return;
+    }
+    showToast(String(err && err.message || "TTS failed"), true);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "🔊 Replay"; }
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove("loading");
+      if (swapLabel) btn.textContent = original || "🔊 Replay";
+    }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Session management
+// ---------------------------------------------------------------------------
+async function ensureSession() {
+  if (state.sessionId) return state.sessionId;
+  try {
+    const resp = await fetch("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scenario: state.scenario }),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      state.sessionId = data.session_id;
+      savePrefs();
+    }
+  } catch (_) {}
+  return state.sessionId;
 }
 
 // ---------------------------------------------------------------------------
 // Conversation pipeline
 // ---------------------------------------------------------------------------
 async function sendUserText(text) {
-  text = text.trim();
+  text = (text || "").trim();
   if (!text || state.busy) return;
 
   state.busy = true;
   sendBtn.disabled = true;
-  recordBtn.disabled = true;    // FIX: also disable during chat
+  recordBtn.disabled = true;
   textInput.value = "";
 
   addUserMessage(text);
-  state.history.push({ role: "user", content: text });
-  await ensureSession();
-
   const thinking = addThinking("Thinking");
   try {
+    const sessionId = await ensureSession();
     const resp = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -329,73 +648,73 @@ async function sendUserText(text) {
         text,
         scenario:  state.scenario,
         mode:      state.mode,
-        history:   state.history,
-        session_id: state.sessionId,
+        history:   state.history,   // prior turns only; server appends `text`
+        session_id: sessionId,
       }),
     });
-    if (!resp.ok) {
-      let detail = `Chat failed (${resp.status})`;
-      try { detail = (await resp.json()).detail || detail; } catch (_) {}
-      throw new Error(detail);
-    }
+    if (!resp.ok) throw new Error(await readError(resp, `Chat failed (${resp.status})`));
     const reply = await resp.json();
     thinking.remove();
     addAssistantMessage(reply);
+    // Only commit to history after a successful reply (a failed turn must not repeat).
+    state.history.push({ role: "user", content: text });
     if (reply.zh) {
       state.history.push({ role: "assistant", content: reply.zh });
-      playTts(reply.zh, null);
+      if (state.autoSpeak) playTts(reply.zh, null);
     }
   } catch (err) {
     thinking.remove();
     showToast(err.message, true);
   } finally {
-    // FIX: always re-enable all controls
     state.busy = false;
     sendBtn.disabled = false;
     recordBtn.disabled = false;
   }
 }
 
-async function processAudio(blob) {
+async function processAudio(blob, filename) {
   state.busy = true;
   sendBtn.disabled = true;
   recordBtn.disabled = true;
 
   const thinking = addThinking("Listening");
+  // The first transcription after launch loads SenseVoice (~10–20 s on CPU; longer if it
+  // still has to download the model) — explain the wait instead of looking frozen.
+  const slowHint = setTimeout(() => {
+    thinking.textContent = "Listening… loading the speech model (first run can take a minute)";
+  }, 3000);
+  // Never let the UI hang forever on a stalled connection.
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 300000);
   let text = "";
+  let failed = false;
   try {
     const form = new FormData();
-    form.append("audio", blob, "recording.webm");
-    const resp = await fetch("/api/transcribe", { method: "POST", body: form });
-    if (!resp.ok) {
-      let detail = `Transcribe failed (${resp.status})`;
-      try { detail = (await resp.json()).detail || detail; } catch (_) {}
-      throw new Error(detail);
-    }
+    form.append("audio", blob, filename || "recording.webm");
+    const resp = await fetch("/api/transcribe", { method: "POST", body: form, signal: controller.signal });
+    if (!resp.ok) throw new Error(await readError(resp, `Transcribe failed (${resp.status})`));
     const result = await resp.json();
     text = (result.text || "").trim();
   } catch (err) {
+    failed = true;
+    const message = err && err.name === "AbortError"
+      ? "Transcription timed out — the speech model may still be loading. Please try again."
+      : (err && err.message) || "Transcription failed";
+    showToast(message, true);
+  } finally {
+    clearTimeout(timeoutId);
+    clearTimeout(slowHint);
     thinking.remove();
-    showToast(err.message, true);
-    // FIX: re-enable controls on transcription error
     state.busy = false;
     sendBtn.disabled = false;
     recordBtn.disabled = false;
-    return;
-  } finally {
-    thinking.remove();
   }
 
+  if (failed) return;
   if (!text) {
     showToast("I didn't catch that — try speaking a bit closer to the mic.", true);
-    state.busy = false;
-    sendBtn.disabled = false;
-    recordBtn.disabled = false;
     return;
   }
-
-  // sendUserText manages busy/disabled from here
-  state.busy = false;
   await sendUserText(text);
 }
 
@@ -405,43 +724,114 @@ async function processAudio(blob) {
 let mediaRecorder = null;
 let recordChunks  = [];
 let micStream     = null;
+let recordTimer   = null;
+let recordStartedAt = 0;
+let discardRecording = false;
+const MAX_RECORD_MS = 60000;
 
 function setRecordingUi(recording) {
   recordBtn.classList.toggle("recording", recording);
-  recLabel.textContent = recording ? "Stop" : "Talk";
-  micIcon.textContent  = recording ? "⏹" : "🎙️";
+  micIcon.textContent = recording ? "⏹" : "🎙️";
   recordBtn.title = recording
     ? "Press to stop and transcribe"
     : "Talk: press to record, press again to stop";
+
+  if (recordTimer) {
+    clearInterval(recordTimer);
+    recordTimer = null;
+  }
+  if (!recording) {
+    recLabel.textContent = "Talk";
+    return;
+  }
+  recLabel.textContent = "Stop 0:00";
+  recordTimer = setInterval(() => {
+    const elapsed = Date.now() - recordStartedAt;
+    const secs = Math.floor(elapsed / 1000);
+    recLabel.textContent = `Stop ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+    if (elapsed >= MAX_RECORD_MS) {
+      stopRecording();
+      showToast("Stopped at 60 s — sending to transcription.");
+    }
+  }, 250);
 }
 
 async function startRecording() {
+  stopPlayback();   // don't record the tutor's own voice
   try {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (_) {
     showToast("Microphone access was blocked. Check browser permissions.", true);
     return;
   }
+
+  discardRecording = false;
   recordChunks = [];
-  const mime = ["audio/webm;codecs=opus","audio/webm"].find(m => MediaRecorder.isTypeSupported(m));
-  mediaRecorder = new MediaRecorder(micStream, mime ? { mimeType: mime } : undefined);
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+  const mime = candidates.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || "";
+  try {
+    mediaRecorder = new MediaRecorder(micStream, mime ? { mimeType: mime } : undefined);
+  } catch (_) {
+    stopMicStream();
+    showToast("Could not start recording in this browser.", true);
+    return;
+  }
+
   mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) recordChunks.push(e.data); };
   mediaRecorder.onstop = () => {
-    micStream.getTracks().forEach(t => t.stop());
-    const blob = new Blob(recordChunks, { type: mime || "audio/webm" });
+    stopMicStream();
+    state.recording = false;
+    setRecordingUi(false);
+    const chunks = recordChunks;
     recordChunks = [];
-    if (blob.size > 0) processAudio(blob);
+    if (discardRecording) {
+      discardRecording = false;
+      return;
+    }
+    const type = (mediaRecorder && mediaRecorder.mimeType) || mime || "audio/webm";
+    const blob = new Blob(chunks, { type });
+    if (blob.size < 800) {
+      showToast("That recording was too short — press Talk and speak a little longer.", true);
+      return;
+    }
+    const ext = type.includes("mp4") ? "m4a" : type.includes("ogg") ? "ogg" : "webm";
+    processAudio(blob, `recording.${ext}`);
   };
+
   mediaRecorder.start();
   state.recording = true;
+  recordStartedAt = Date.now();
   setRecordingUi(true);
-  showToast("Recording… press the mic again to stop.");
+  showToast("Recording… press the mic again to stop (max 60 s).");
+}
+
+function stopMicStream() {
+  if (micStream) {
+    micStream.getTracks().forEach(t => t.stop());
+    micStream = null;
+  }
 }
 
 function stopRecording() {
-  if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
-  state.recording = false;
-  setRecordingUi(false);
+  if (mediaRecorder && mediaRecorder.state !== "inactive") {
+    mediaRecorder.stop();
+  } else {
+    stopMicStream();
+    state.recording = false;
+    setRecordingUi(false);
+  }
+}
+
+function cancelRecording() {
+  if (!state.recording) return;
+  discardRecording = true;
+  if (mediaRecorder && mediaRecorder.state !== "inactive") {
+    mediaRecorder.stop();
+  } else {
+    stopMicStream();
+    state.recording = false;
+    setRecordingUi(false);
+  }
 }
 
 recordBtn.addEventListener("click", () => {
@@ -460,23 +850,14 @@ async function openVocabPanel() {
   showPanel(panel);
   try {
     const resp = await fetch("/api/vocabulary");
+    if (!resp.ok) throw new Error(`vocab ${resp.status}`);
     const words = await resp.json();
+    list.innerHTML = "";
     if (!words.length) {
       list.innerHTML = '<p class="panel-empty">No words yet — start a conversation!</p>';
       return;
     }
-    const table = document.createElement("table");
-    table.className = "word-table vocab-panel-table";
-    table.innerHTML = `<thead><tr><th>汉字</th><th>Pínyin</th><th>English</th><th>Seen</th></tr></thead>`;
-    const tbody = document.createElement("tbody");
-    words.forEach(w => {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `<td class="wt-zh">${w.zh}</td><td class="wt-py">${w.pinyin}</td><td class="wt-en">${w.en}</td><td class="wt-count">${w.seen_count}×</td>`;
-      tbody.appendChild(tr);
-    });
-    table.appendChild(tbody);
-    list.innerHTML = "";
-    list.appendChild(table);
+    list.appendChild(buildWordTable(words, true));
   } catch (_) {
     list.innerHTML = '<p class="panel-empty">Could not load vocabulary.</p>';
   }
@@ -492,39 +873,99 @@ async function openHistoryPanel() {
   showPanel(panel);
   try {
     const resp = await fetch("/api/sessions");
+    if (!resp.ok) throw new Error(`sessions ${resp.status}`);
     const sessions = await resp.json();
     if (!sessions.length) {
       list.innerHTML = '<p class="panel-empty">No sessions yet.</p>';
       return;
     }
     list.innerHTML = "";
-    sessions.forEach(s => {
-      const item = document.createElement("div");
-      item.className = "session-item";
-      const date = new Date(s.created_at + "Z").toLocaleString();
-      item.innerHTML = `
-        <div class="session-meta">
-          <span class="session-scenario">${s.scenario.replace(/_/g," ")}</span>
-          <span class="session-date">${date}</span>
-        </div>
-        <button class="ghost-btn load-session-btn" data-id="${s.id}">Load</button>
-      `;
-      item.querySelector(".load-session-btn").addEventListener("click", () => loadSession(s.id));
-      list.appendChild(item);
-    });
+    sessions.forEach(s => list.appendChild(buildSessionItem(s)));
   } catch (_) {
     list.innerHTML = '<p class="panel-empty">Could not load sessions.</p>';
   }
 }
 
-async function loadSession(sessionId) {
-  hideAllPanels();
+function buildSessionItem(s) {
+  const item = document.createElement("div");
+  item.className = "session-item";
+
+  const meta = document.createElement("div");
+  meta.className = "session-meta";
+
+  const title = document.createElement("span");
+  title.className = "session-scenario";
+  title.textContent = SCENARIO_LABELS[s.scenario] || String(s.scenario || "chat").replace(/_/g, " ");
+
+  const date = document.createElement("span");
+  date.className = "session-date";
+  const when = parseServerDate(s.last_at || s.created_at).toLocaleString();
+  const count = Number(s.message_count) || 0;
+  date.textContent = `${when} · ${Math.ceil(count / 2)} turns`;
+
+  const preview = document.createElement("span");
+  preview.className = "session-preview";
+  preview.textContent = s.last_message || "";
+
+  meta.append(title, date, preview);
+
+  const actions = document.createElement("div");
+  actions.className = "session-actions";
+
+  const loadBtn = document.createElement("button");
+  loadBtn.className = "ghost-btn load-session-btn";
+  loadBtn.textContent = "Load";
+  loadBtn.addEventListener("click", () => loadSession(s.id));
+
+  const delBtn = document.createElement("button");
+  delBtn.className = "ghost-btn load-session-btn danger";
+  delBtn.textContent = "Delete";
+  delBtn.addEventListener("click", () => deleteSession(s.id));
+
+  actions.append(loadBtn, delBtn);
+  item.append(meta, actions);
+  return item;
+}
+
+async function deleteSession(sessionId) {
+  if (!window.confirm("Delete this conversation from your history?")) return;
   try {
-    const resp = await fetch(`/api/sessions/${sessionId}/messages`);
-    const messages = await resp.json();
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+    if (!resp.ok) throw new Error(await readError(resp, `delete ${resp.status}`));
+    if (sessionId === state.sessionId) startNewChat(true);
+    showToast("Session deleted.");
+    await openHistoryPanel();
+  } catch (err) {
+    showToast(`Could not delete session: ${err.message}`, true);
+  }
+}
+
+async function loadSession(sessionId, opts = {}) {
+  try {
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
+    if (resp.status === 404) {
+      if (state.sessionId === sessionId) {
+        state.sessionId = null;
+        savePrefs();
+      }
+      if (!opts.silent) showToast("That session no longer exists.", true);
+      return false;
+    }
+    if (!resp.ok) throw new Error(`session ${resp.status}`);
+    const data = await resp.json();
+
+    hideAllPanels();
+    stopPlayback();
     state.history = [];
     messagesEl.innerHTML = "";
-    state.sessionId = sessionId;
+    state.sessionId = data.id;
+    if (data.scenario && [...scenarioSel.options].some(o => o.value === data.scenario)) {
+      state.scenario = data.scenario;
+      scenarioSel.value = data.scenario;
+    }
+    savePrefs();
+
+    const messages = Array.isArray(data.messages) ? data.messages : [];
     messages.forEach(m => {
       if (m.role === "user") {
         addUserMessage(m.content);
@@ -535,17 +976,137 @@ async function loadSession(sessionId) {
           pinyin: m.pinyin || "",
           en: m.en || "",
           note: m.note || "",
-          words: m.words || [],
+          words: Array.isArray(m.words) ? m.words : [],
         };
         addAssistantMessage(reply);
-        state.history.push({ role: "assistant", content: m.zh || m.content });
+        state.history.push({ role: "assistant", content: reply.zh });
       }
     });
-    showToast("Session loaded.");
+    if (!messages.length) showIntro();
+    scrollToBottom();
+    if (!opts.silent) showToast("Session loaded.");
+    return true;
   } catch (_) {
-    showToast("Could not load session.", true);
+    if (!opts.silent) showToast("Could not load session.", true);
+    return false;
   }
 }
+
+function startNewChat(silent = false) {
+  if (state.recording) cancelRecording();
+  stopPlayback();
+  state.history = [];
+  state.sessionId = null;
+  savePrefs();
+  showIntro();
+  if (!silent) showToast("New conversation started.");
+}
+
+// ---------------------------------------------------------------------------
+// Settings panel
+// ---------------------------------------------------------------------------
+function syncSettingsVisibility() {
+  const llm = setLlmBackend.value;
+  groqFields.classList.toggle("hidden", llm !== "groq");
+  localFields.classList.toggle("hidden", llm !== "local");
+  setTtsNote.textContent = TTS_NOTES[setTtsBackend.value] || "";
+}
+
+function groqKeyStateText(s) {
+  if (s.groq_key_from_env) return "Using GROQ_API_KEY from your environment (takes priority over any saved key).";
+  if (s.groq_api_key_set) return "A key is saved in config.json.";
+  return "No key saved yet — get a free key at console.groq.com/keys.";
+}
+
+function fillSettingsForm(s) {
+  state.server = s;
+  setLlmBackend.value = s.llm_backend || "groq";
+  setGroqModel.value = s.groq_model || "";
+  setGroqKey.value = "";
+  setGroqKey.placeholder = s.groq_key_from_env
+    ? "Set by GROQ_API_KEY env var"
+    : s.groq_api_key_set ? "•••••••• (saved) — type to replace" : "gsk_…";
+  setGroqClear.checked = false;
+  setGroqKeyState.textContent = groqKeyStateText(s);
+  setLlmBaseUrl.value = s.llm_base_url || "";
+  setLlmModel.value = s.llm_model || "";
+  setAsrBackend.value = s.asr_backend || "sensevoice";
+  setWhisperModel.value = s.whisper_model || "small";
+  setWhisperLang.value = s.whisper_language || "";
+  setTtsBackend.value = s.tts_backend || "neutts";
+  setAutoSpeak.checked = state.autoSpeak;
+  settingsStatus.textContent = "";
+  syncSettingsVisibility();
+}
+
+async function openSettingsPanel() {
+  const panel = $("#settings-panel");
+  showPanel(panel);
+  settingsStatus.textContent = "Loading current settings…";
+  try {
+    const resp = await fetch("/api/settings");
+    if (!resp.ok) throw new Error(`settings ${resp.status}`);
+    fillSettingsForm(await resp.json());
+  } catch (_) {
+    settingsStatus.textContent = "Could not load settings from the server.";
+    showToast("Could not load settings.", true);
+  }
+}
+
+async function saveSettingsFromForm() {
+  const payload = {
+    llm_backend: setLlmBackend.value,
+    asr_backend: setAsrBackend.value,
+    whisper_model: setWhisperModel.value,
+    whisper_language: setWhisperLang.value || null,
+    tts_backend: setTtsBackend.value,
+  };
+  const groqModel = setGroqModel.value.trim();
+  if (groqModel) payload.groq_model = groqModel;
+  const baseUrl = setLlmBaseUrl.value.trim();
+  if (baseUrl) payload.llm_base_url = baseUrl;
+  const localModel = setLlmModel.value.trim();
+  if (localModel) payload.llm_model = localModel;
+  if (setGroqClear.checked) {
+    payload.groq_api_key = "";
+  } else if (setGroqKey.value.trim()) {
+    payload.groq_api_key = setGroqKey.value.trim();
+  }
+
+  settingsSave.disabled = true;
+  settingsStatus.textContent = "Saving…";
+  try {
+    const resp = await fetch("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) throw new Error(await readError(resp, `settings ${resp.status}`));
+    const updated = await resp.json();
+    state.autoSpeak = setAutoSpeak.checked;
+    savePrefs();
+    fillSettingsForm(updated);
+    applyServerSettings(updated);
+    refreshHealth();
+    settingsStatus.textContent = "Saved and applied. Models load on first use.";
+    showToast("Settings saved.");
+  } catch (err) {
+    settingsStatus.textContent = `Not saved: ${err.message}`;
+    showToast(err.message, true);
+  } finally {
+    settingsSave.disabled = false;
+  }
+}
+
+setLlmBackend.addEventListener("change", syncSettingsVisibility);
+setTtsBackend.addEventListener("change", syncSettingsVisibility);
+settingsSave.addEventListener("click", saveSettingsFromForm);
+
+setTestVoice.addEventListener("click", () => {
+  const backend = setTtsBackend.value;
+  const voice = backend === "edge" ? state.edgeVoice : backend === "neutts" ? state.ttsVoice : undefined;
+  playTts("你好！很高兴认识你。", null, { backend, voice, rate: state.rate });
+});
 
 // ---------------------------------------------------------------------------
 // Panel helpers
@@ -565,21 +1126,27 @@ document.querySelectorAll(".panel-close").forEach(btn => {
   btn.addEventListener("click", hideAllPanels);
 });
 backdrop.addEventListener("click", hideAllPanels);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") hideAllPanels();
+});
 
 vocabBtn.addEventListener("click", openVocabPanel);
 historyBtn.addEventListener("click", openHistoryPanel);
+settingsBtn.addEventListener("click", openSettingsPanel);
 
 // ---------------------------------------------------------------------------
 // Controls wiring
 // ---------------------------------------------------------------------------
 sendBtn.addEventListener("click", () => sendUserText(textInput.value));
 textInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") sendUserText(textInput.value);
+  if (e.key !== "Enter") return;
+  if (e.isComposing || e.keyCode === 229) return;   // IME candidate selection
+  sendUserText(textInput.value);
 });
 
 scenarioSel.addEventListener("change", () => {
   state.scenario = scenarioSel.value;
-  saveSettings();
+  savePrefs();
 });
 
 modeSeg.addEventListener("click", (e) => {
@@ -588,39 +1155,50 @@ modeSeg.addEventListener("click", (e) => {
   modeSeg.querySelectorAll("button").forEach(b => b.classList.remove("active"));
   btn.classList.add("active");
   state.mode = btn.dataset.mode;
-  saveSettings();
+  savePrefs();
 });
 
 rateSlider.addEventListener("input", () => {
   state.rate = Number(rateSlider.value);
   rateVal.textContent = `${state.rate.toFixed(2)}×`;
-  saveSettings();
+  savePrefs();
 });
 
 ttsVoiceSel.addEventListener("change", () => {
-  state.ttsVoice = ttsVoiceSel.value;
-  saveSettings();
+  if (ttsVoiceSel.disabled || !ttsVoiceSel.value) return;
+  if (state.ttsBackend === "edge") {
+    state.edgeVoice = ttsVoiceSel.value;
+    pushSetting({ edge_voice: state.edgeVoice });
+  } else if (state.ttsBackend === "neutts") {
+    state.ttsVoice = ttsVoiceSel.value;
+    pushSetting({ tts_voice: state.ttsVoice });
+  }
 });
 
-clearBtn.addEventListener("click", () => {
-  if (state.recording) stopRecording();
-  state.history  = [];
-  state.sessionId = null;
-  if (currentAudio) {
-    currentAudio.pause();
-    URL.revokeObjectURL(currentAudio.src);
-    currentAudio = null;
-  }
-  showIntro();
-  showToast("New conversation started.");
-});
+clearBtn.addEventListener("click", () => startNewChat());
 
 statusbar.addEventListener("click", refreshHealth);
+
+// Some browsers load Mandarin voices asynchronously — warm the list up.
+if ("speechSynthesis" in window) {
+  try { window.speechSynthesis.getVoices(); } catch (_) {}
+}
 
 // ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
-loadSettings();
-showIntro();
-refreshHealth();
-setInterval(refreshHealth, 15000);
+(async function boot() {
+  loadPrefs();
+  await Promise.all([loadServerSettings(), refreshHealth()]);
+
+  let restored = false;
+  if (state.sessionId) {
+    restored = await loadSession(state.sessionId, { silent: true });
+  }
+  if (!restored) {
+    state.sessionId = null;
+    savePrefs();
+    showIntro();
+  }
+  setInterval(refreshHealth, 15000);
+})();

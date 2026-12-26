@@ -11,6 +11,7 @@
   "groq_api_key": "",
   "tts_backend": "neutts",
   "tts_voice": "wei",
+  "edge_voice": "xiaoxiao",
   "tts_rate": 1.0,
   "history_turns": 8
 }

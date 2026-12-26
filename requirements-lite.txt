@@ -1,0 +1,16 @@
+# Core web app
+fastapi>=0.110
+uvicorn>=0.27
+python-multipart>=0.0.9
+requests>=2.31
+numpy>=2.0
+
+# LLM — Groq Cloud (local OpenAI-compatible servers need no extra package)
+groq>=0.9.0
+
+# TTS — NeuTTS Mini-1 (local, CPU) + Edge TTS (optional online) + browser fallback
+neutts>=2.0.1
+soundfile>=0.13.1
+edge-tts>=7.0
+
+# Persistent history uses sqlite3 from the Python standard library.

@@ -15,7 +15,6 @@ venv/
 env/
 
 # Models — large binary files, never commit
-MOSS-TTS-Nano/models/
 *.gguf
 *.onnx
 *.ort

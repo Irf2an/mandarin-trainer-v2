@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Language Learner · Mandarin Conversation Practice</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%231d2130'/%3E%3Ctext x='50' y='70' font-size='60' text-anchor='middle' fill='%23e05a4d' font-family='sans-serif'%3E%E4%B8%AD%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -19,6 +20,7 @@
       <div class="header-actions">
         <button id="vocab-btn" class="ghost-btn" title="View your vocabulary bank">📚 Vocab</button>
         <button id="history-btn" class="ghost-btn" title="Browse past sessions">🕘 History</button>
+        <button id="settings-btn" class="ghost-btn" title="Configure AI, speech recognition and voice">⚙️ Settings</button>
         <button id="clear-btn" class="ghost-btn" title="Start a new conversation">New chat</button>
       </div>
     </div>
@@ -96,7 +98,8 @@
         <button id="send-btn" class="send-btn">Send</button>
       </div>
       <div id="hint" class="hint">
-        Press the mic and speak Mandarin (or English). Everything runs on your machine — no internet needed (except Groq LLM if enabled).
+        Press the mic and speak Mandarin (or English), or just type. Everything runs on your machine —
+        except Groq LLM and Edge TTS when you select them.
       </div>
     </section>
   </main>
@@ -120,6 +123,106 @@
     </div>
     <div class="panel-body" id="session-list">
       <p class="panel-empty">No sessions yet.</p>
+    </div>
+  </div>
+
+  <!-- Settings panel -->
+  <div id="settings-panel" class="side-panel hidden">
+    <div class="panel-header">
+      <h2>⚙️ Settings</h2>
+      <button class="panel-close" data-closes="settings-panel">✕</button>
+    </div>
+    <div class="panel-body settings-body">
+      <p class="settings-intro">
+        Changes are saved to <code>config.json</code> and apply immediately — no restart needed.
+      </p>
+
+      <section class="settings-section">
+        <h3>🤖 AI conversation partner</h3>
+        <div class="settings-row">
+          <label for="set-llm-backend">Provider</label>
+          <select id="set-llm-backend">
+            <option value="groq">Groq Cloud — fast, needs an API key</option>
+            <option value="local">Local server — llama.cpp / LM Studio / PolyStrata</option>
+          </select>
+        </div>
+        <div class="settings-sub" id="groq-fields">
+          <div class="settings-row">
+            <label for="set-groq-model">Groq model</label>
+            <input type="text" id="set-groq-model" placeholder="llama-3.3-70b-versatile" autocomplete="off" />
+          </div>
+          <div class="settings-row">
+            <label for="set-groq-key">Groq API key</label>
+            <input type="password" id="set-groq-key" autocomplete="new-password" placeholder="gsk_…" />
+            <p class="settings-help" id="set-groq-key-state"></p>
+            <label class="check-row"><input type="checkbox" id="set-groq-clear" /> Remove saved key</label>
+          </div>
+        </div>
+        <div class="settings-sub" id="local-fields">
+          <div class="settings-row">
+            <label for="set-llm-base-url">Local server URL</label>
+            <input type="text" id="set-llm-base-url" placeholder="http://127.0.0.1:8080/v1" autocomplete="off" />
+          </div>
+          <div class="settings-row">
+            <label for="set-llm-model">Local model name</label>
+            <input type="text" id="set-llm-model" placeholder="model id shown by your local server" autocomplete="off" />
+          </div>
+          <p class="settings-help">Start your local server first (its id appears in the status bar when reachable).</p>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <h3>🎤 Speech recognition (your voice)</h3>
+        <div class="settings-row">
+          <label for="set-asr-backend">Engine</label>
+          <select id="set-asr-backend">
+            <option value="sensevoice">SenseVoice Small — faster, better Chinese (local)</option>
+            <option value="whisper">Whisper — fallback (local)</option>
+          </select>
+        </div>
+        <div class="settings-row">
+          <label for="set-whisper-model">Whisper model</label>
+          <select id="set-whisper-model">
+            <option value="tiny">tiny (fastest, least accurate)</option>
+            <option value="base">base</option>
+            <option value="small">small (good balance)</option>
+            <option value="medium">medium</option>
+            <option value="large-v3">large-v3 (best, heavy)</option>
+          </select>
+        </div>
+        <div class="settings-row">
+          <label for="set-whisper-lang">Whisper language</label>
+          <select id="set-whisper-lang">
+            <option value="">Auto detect</option>
+            <option value="zh">Chinese (zh)</option>
+            <option value="en">English (en)</option>
+          </select>
+        </div>
+        <p class="settings-help">
+          Models download on first transcription (~940 MB for SenseVoice, 75–500 MB for Whisper), then work offline.
+        </p>
+      </section>
+
+      <section class="settings-section">
+        <h3>🔊 Voice output (tutor's voice)</h3>
+        <div class="settings-row">
+          <label for="set-tts-backend">Engine</label>
+          <select id="set-tts-backend">
+            <option value="neutts">NeuTTS Mini-1 — local, offline, free</option>
+            <option value="edge">Edge TTS — online, most natural Mandarin</option>
+            <option value="browser">Browser voice — zero install</option>
+          </select>
+        </div>
+        <p class="settings-help" id="set-tts-note"></p>
+        <label class="check-row"><input type="checkbox" id="set-auto-speak" checked /> Speak new replies automatically</label>
+        <p class="settings-help">Pick the exact voice in the Voice menu at the top of the chat.</p>
+      </section>
+
+      <div class="settings-actions">
+        <button id="settings-save" class="primary-btn">Save &amp; apply</button>
+        <button id="set-test-voice" class="ghost-btn">🔊 Test voice</button>
+      </div>
+      <p class="settings-help" id="settings-status"></p>
     </div>
   </div>
 
