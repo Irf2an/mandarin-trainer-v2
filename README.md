@@ -10,6 +10,26 @@ locally in SQLite.
 
 ---
 
+## What's new in Phase 2 (v2.2)
+
+- **Server-side pinyin** — tone marks now come from `pypinyin` instead of the LLM, so replies and
+  vocabulary words always have correct tones and polyphones (e.g. 银行 → yín háng, 绿色 → lǜ sè).
+  Older saved messages are corrected too when you load them.
+- **Self-test mode** — **Hide for self-test: Pīnyīn / English** blurs pinyin and/or English in
+  replies, word tables and the vocabulary bank. Click any blurred line (or Tab + Enter) to peek
+  at it.
+- **Slow replay** — every reply has **🐢 Slow** next to **🔊 Replay**: 0.6× slowdown (never slower
+  than your own speed setting), with pitch preserved.
+- **Vocabulary review with spaced repetition** — **🃏 Review** shows flashcards from your word
+  bank. Hear the word, reveal pinyin + English, then rate **Again** (comes back later this
+  session, and due again in 10 minutes) or **Know** (next review in 1 → 3 → 7 → 14 → 30 → 60 →
+  120 → 180 days). Progress is stored in `history.db`; due words are gently recycled into the
+  chat prompt.
+- **Export** — the Vocab panel has **⬇ CSV** (spreadsheet with seen counts and review dates) and
+  **⬇ Anki TSV** (Hanzi / Pinyin / English, ready for Anki's text import).
+
+---
+
 ## What's new in v2.1
 
 - **Settings panel** — configure LLM, speech recognition, and voice output from the UI. Saved to
@@ -133,6 +153,13 @@ the best-sounding choice today; NeuTTS is the best fully offline default.
 - **History** — every conversation is saved. Reloading the page restores your current session; the
   History panel lists past sessions with a preview, turn count, **Load** and **Delete**.
 - **Vocab** — words the tutor highlighted accumulate in a personal word bank with a seen count.
+  Click any Chinese word to hear just that word; **⬇ CSV** / **⬇ Anki TSV** export the bank.
+- **Review** — spaced-repetition flashcards from your word bank. **Show answer** reveals pinyin and
+  English and speaks the word; rate **Again** (key `1`) or **Know** (key `2`), `Space` reveals.
+  New words are due immediately; "Know" schedules 1, 3, 7, 14, 30, 60, 120, then 180 days.
+- **Self-test** — toggle **Hide for self-test: Pīnyīn / English** to blur those lines; click a
+  blurred line (or Tab + Enter) to peek. The setting is remembered per browser.
+- **Slow replay** — **🐢 Slow** replays a reply at 0.6× (or your slider speed if that is slower).
 - **New chat** — starts a fresh conversation (the scenario and coaching mode you picked are kept).
 - **Keyboard** — `Esc` closes any side panel.
 - **Privacy** — everything except Groq LLM and Edge TTS stays on your machine. `history.db` and
@@ -180,6 +207,7 @@ The host/port keys are read at startup; everything else can change live.
 | Port 8000 already in use | Nothing to do — the launcher uses 8001, 8002… automatically, or focuses the app if it's already running. |
 | Python not found / wrong version | Install Python 3.12 from python.org with "Add to PATH", then delete the `.venv` folder and run `start.bat` again. |
 | Full install fails on a slow/offline connection | Use `start-lite.bat`; you can still type + use Groq/local LLM + all TTS engines. |
+| Pinyin looks wrong / missing after updating | Run `start.bat update` (or `start.bat lite update`) once so `pypinyin` is installed; until then the app falls back to the LLM's pinyin. |
 | Voice dropdown is empty / shows "System voice" | That's expected for Browser and Edge/NeuTTS choices — pick a different engine in Settings if the system has no Mandarin voice. |
 
 ---
@@ -206,6 +234,7 @@ history.db              SQLite chat history + vocabulary (auto-created, gitignor
 
 ## Credits
 
+- **Pinyin**: [pypinyin](https://github.com/mozillazg/python-pinyin) — deterministic tone marks
 - **LLM (cloud)**: [Groq](https://groq.com) — Llama 3.3 70B (configurable)
 - **LLM (local)**: any OpenAI-compatible server (llama.cpp, LM Studio, PolyStrata, …)
 - **ASR**: [SenseVoice-Small](https://github.com/FunAudioLLM/SenseVoice) / [faster-whisper](https://github.com/SYSTRAN/faster-whisper) fallback

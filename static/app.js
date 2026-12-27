@@ -1,7 +1,8 @@
 /* ==========================================================================
-   Language Learner v2.1 — frontend logic
+   Language Learner v2.2 — frontend logic
    mic -> /api/transcribe -> /api/chat -> /api/tts -> speaker
    Voice output: NeuTTS (local) / Edge TTS (online) / browser speechSynthesis
+   Phase 2: self-test masking, slow replay, spaced-repetition review, export
    ========================================================================== */
 
 "use strict";
@@ -19,16 +20,21 @@ const textInput     = $("#text-input");
 const sendBtn       = $("#send-btn");
 const scenarioSel   = $("#scenario");
 const modeSeg       = $("#mode-seg");
+const maskSeg       = $("#mask-seg");
 const rateSlider    = $("#rate");
 const rateVal       = $("#rate-val");
 const ttsVoiceSel   = $("#tts-voice");
 const statusbar     = $("#statusbar");
 const toastEl       = $("#toast");
 const clearBtn      = $("#clear-btn");
+const reviewBtn     = $("#review-btn");
 const vocabBtn      = $("#vocab-btn");
 const historyBtn    = $("#history-btn");
 const settingsBtn   = $("#settings-btn");
 const backdrop      = $("#panel-backdrop");
+const reviewPanel   = $("#review-panel");
+const reviewBody    = $("#review-body");
+const vocabReviewBtn = $("#vocab-review-btn");
 
 // Settings form
 const setLlmBackend  = $("#set-llm-backend");
@@ -106,6 +112,8 @@ const state = {
   mode:       "gentle",
   rate:       1.0,
   autoSpeak:  true,
+  hidePinyin:  false,        // self-test: blur pinyin until revealed
+  hideEnglish: false,        // self-test: blur English until revealed
   ttsBackend: "neutts",      // from server settings
   ttsVoice:   "wei",         // NeuTTS voice
   edgeVoice:  "xiaoxiao",    // Edge TTS voice
@@ -125,12 +133,15 @@ function loadPrefs() {
     if (["gentle", "strict"].includes(saved.mode)) state.mode = saved.mode;
     if (typeof saved.rate === "number" && saved.rate >= 0.5 && saved.rate <= 2.0) state.rate = saved.rate;
     if (typeof saved.autoSpeak === "boolean") state.autoSpeak = saved.autoSpeak;
+    if (typeof saved.hidePinyin === "boolean") state.hidePinyin = saved.hidePinyin;
+    if (typeof saved.hideEnglish === "boolean") state.hideEnglish = saved.hideEnglish;
     if (typeof saved.sessionId === "string" && saved.sessionId) state.sessionId = saved.sessionId;
   } catch (_) {}
 
   scenarioSel.value = state.scenario;
   modeSeg.querySelectorAll("button").forEach(b =>
     b.classList.toggle("active", b.dataset.mode === state.mode));
+  syncMaskButtons();
   rateSlider.value = String(state.rate);
   rateVal.textContent = `${state.rate.toFixed(2)}×`;
   setAutoSpeak.checked = state.autoSpeak;
@@ -139,11 +150,13 @@ function loadPrefs() {
 function savePrefs() {
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify({
-      scenario:  state.scenario,
-      mode:      state.mode,
-      rate:      state.rate,
-      autoSpeak: state.autoSpeak,
-      sessionId: state.sessionId,
+      scenario:    state.scenario,
+      mode:        state.mode,
+      rate:        state.rate,
+      autoSpeak:   state.autoSpeak,
+      hidePinyin:  state.hidePinyin,
+      hideEnglish: state.hideEnglish,
+      sessionId:   state.sessionId,
     }));
   } catch (_) {}
 }
@@ -349,6 +362,74 @@ function addThinking(label) {
   return el;
 }
 
+// ---------------------------------------------------------------------------
+// Self-test masking — blur pinyin / English until clicked
+// ---------------------------------------------------------------------------
+const MASK_LABELS = { pinyin: "pinyin", english: "English" };
+
+function syncMaskButtons() {
+  maskSeg.querySelectorAll("button[data-mask]").forEach(btn => {
+    const on = btn.dataset.mask === "pinyin" ? state.hidePinyin : state.hideEnglish;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+function applyMask(el) {
+  const kind = el.dataset.maskKind;
+  const hide = kind === "pinyin" ? state.hidePinyin : state.hideEnglish;
+  const wasSecret = el.classList.contains("secret");
+  el.classList.toggle("secret", hide);
+  if (!hide || !wasSecret) {
+    // Freshly hidden (or showing again): always start blurred, never pre-revealed.
+    el.classList.remove("revealed");
+  }
+  if (hide) {
+    el.setAttribute("tabindex", "0");
+    el.setAttribute("role", "button");
+    el.setAttribute("aria-label", `${MASK_LABELS[kind] || "Answer"} hidden — click to reveal`);
+    el.title = `Click to reveal ${MASK_LABELS[kind] || "answer"}`;
+  } else {
+    el.removeAttribute("tabindex");
+    el.removeAttribute("role");
+    el.removeAttribute("aria-label");
+    el.removeAttribute("title");
+  }
+}
+
+function bindMask(el, kind) {
+  el.dataset.maskKind = kind;
+  el.classList.add("mask-target");
+  const reveal = () => {
+    if (!el.classList.contains("secret") || el.classList.contains("revealed")) return;
+    el.classList.add("revealed");
+  };
+  el.addEventListener("click", reveal);
+  el.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (!el.classList.contains("secret")) return;
+    e.preventDefault();
+    reveal();
+  });
+  applyMask(el);
+  return el;
+}
+
+function applyMaskPrefs() {
+  document.querySelectorAll(".mask-target").forEach(applyMask);
+}
+
+function createMaskedLine(className, text, kind) {
+  const line = document.createElement("div");
+  line.className = className;
+  const span = document.createElement("span");
+  span.className = "mask-text";
+  span.textContent = text;
+  line.appendChild(span);
+  if (kind) bindMask(line, kind);
+  return line;
+}
+
 function buildWordTable(words, showCount = false) {
   const wrap = document.createElement("div");
   wrap.className = "word-table-wrap";
@@ -397,6 +478,12 @@ function buildWordTable(words, showCount = false) {
         btn.append(wordSpan, icon);
         btn.addEventListener("click", () => playTts(text, btn));
         td.appendChild(btn);
+      } else if ((cls === "wt-py" || cls === "wt-en") && text.trim()) {
+        const span = document.createElement("span");
+        span.className = "mask-text";
+        span.textContent = text;
+        td.appendChild(span);
+        bindMask(td, cls === "wt-py" ? "pinyin" : "english");
       } else {
         td.textContent = text;
       }
@@ -420,16 +507,10 @@ function addAssistantMessage(reply) {
     msg.appendChild(zh);
   }
   if (reply.pinyin) {
-    const py = document.createElement("div");
-    py.className = "pinyin";
-    py.textContent = reply.pinyin;
-    msg.appendChild(py);
+    msg.appendChild(createMaskedLine("pinyin", reply.pinyin, "pinyin"));
   }
   if (reply.en) {
-    const en = document.createElement("div");
-    en.className = "en";
-    en.textContent = reply.en;
-    msg.appendChild(en);
+    msg.appendChild(createMaskedLine("en", reply.en, "english"));
   }
   if (reply.note) {
     const note = document.createElement("div");
@@ -448,8 +529,14 @@ function addAssistantMessage(reply) {
     const replayBtn = document.createElement("button");
     replayBtn.className = "replay-btn";
     replayBtn.textContent = "🔊 Replay";
+    replayBtn.title = "Replay the sentence at your current speed";
     replayBtn.addEventListener("click", () => playTts(reply.zh, replayBtn));
-    actions.appendChild(replayBtn);
+    const slowBtn = document.createElement("button");
+    slowBtn.className = "replay-btn slow-btn";
+    slowBtn.textContent = "🐢 Slow";
+    slowBtn.title = "Replay the sentence slowly (0.6×)";
+    slowBtn.addEventListener("click", () => playTts(reply.zh, slowBtn, { rate: slowRate() }));
+    actions.append(replayBtn, slowBtn);
     msg.appendChild(actions);
   }
 
@@ -461,12 +548,15 @@ function showIntro() {
   messagesEl.innerHTML = "";
   const msg = document.createElement("div");
   msg.className = "msg assistant";
-  msg.innerHTML =
-    '<div class="zh">你好！</div>' +
-    '<div class="pinyin">nǐ hǎo!</div>' +
-    '<div class="en">Hi! Press the mic and speak Mandarin (or English), or just type. ' +
+  const zh = document.createElement("div");
+  zh.className = "zh";
+  zh.textContent = "你好！";
+  msg.appendChild(zh);
+  msg.appendChild(createMaskedLine("pinyin", "nǐ hǎo!", "pinyin"));
+  msg.appendChild(createMaskedLine("en",
+    "Hi! Press the mic and speak Mandarin (or English), or just type. " +
     "I'll reply in Chinese with pinyin, translation, and a vocabulary table. " +
-    'Pick a scenario above to practise something specific.</div>';
+    "Pick a scenario above to practise something specific.", "english"));
   messagesEl.appendChild(msg);
 }
 
@@ -522,6 +612,13 @@ function browserSpeak(text, rate) {
     return false;
   }
   return true;
+}
+
+const SLOW_RATE = 0.6;
+
+// Never slower than the user's own speed setting.
+function slowRate() {
+  return Math.min(state.rate, SLOW_RATE);
 }
 
 async function playTts(text, btn, override) {
@@ -864,6 +961,302 @@ async function openVocabPanel() {
 }
 
 // ---------------------------------------------------------------------------
+// Vocabulary review — spaced-repetition flashcards with audio
+// ---------------------------------------------------------------------------
+const review = {
+  queue: [],          // cards still to see this round
+  current: null,
+  answerShown: false,
+  total: 0,           // words in the bank
+  due: 0,             // words due now (server count)
+  nextDue: null,      // earliest future due_at (UTC string)
+  knownCount: 0,      // "Know" ratings this session
+  againCount: 0,      // "Again" ratings this session
+  feedback: "",
+  busy: false,
+};
+
+function dueInLabel(days) {
+  if (!days || days < 1) return "in 10 minutes";
+  if (days === 1) return "tomorrow";
+  return `in ${days} days`;
+}
+
+function formatNextDue(value) {
+  if (!value) return "";
+  const diff = parseServerDate(value).getTime() - Date.now();
+  if (diff <= 0) return "now";
+  const mins = Math.max(1, Math.round(diff / 60000));
+  if (mins < 60) return `in ${mins} min`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `in ${hrs} h`;
+  const days = Math.round(hrs / 24);
+  if (days === 1) return "tomorrow";
+  return `in ${days} days`;
+}
+
+function reviewStatsLine() {
+  if (!review.total) return "Your word bank is empty";
+  return `${review.due} due now · ${review.total} word${review.total === 1 ? "" : "s"} in your bank`;
+}
+
+async function openReviewPanel() {
+  showPanel(reviewPanel);
+  reviewBody.innerHTML = '<p class="panel-empty">Loading…</p>';
+  await loadReviewQueue();
+}
+
+async function loadReviewQueue() {
+  try {
+    const resp = await fetch("/api/review?limit=50");
+    if (!resp.ok) throw new Error(await readError(resp, `review ${resp.status}`));
+    const data = await resp.json();
+    review.queue = Array.isArray(data.cards) ? data.cards : [];
+    review.total = Number(data.total) || 0;
+    review.due = Number(data.due) || 0;
+    review.nextDue = data.next_due || null;
+    review.knownCount = 0;
+    review.againCount = 0;
+    review.feedback = "";
+    renderReview();
+  } catch (err) {
+    review.queue = [];
+    review.current = null;
+    review.total = 0;
+    review.due = 0;
+    reviewBody.innerHTML = "";
+    const p = document.createElement("p");
+    p.className = "panel-empty";
+    p.textContent = "Could not load your vocabulary for review.";
+    reviewBody.appendChild(p);
+    showToast((err && err.message) || "Review failed to load", true);
+  }
+}
+
+function renderReview() {
+  reviewBody.innerHTML = "";
+  const stats = document.createElement("div");
+  stats.className = "review-stats";
+  stats.textContent = reviewStatsLine();
+  reviewBody.appendChild(stats);
+
+  if (review.feedback && review.queue.length) {
+    const feedback = document.createElement("p");
+    feedback.className = "review-feedback";
+    feedback.textContent = review.feedback;
+    reviewBody.appendChild(feedback);
+  }
+
+  if (!review.queue.length) {
+    renderReviewDone();
+    return;
+  }
+  review.current = review.queue[0];
+  review.answerShown = false;
+  renderReviewCard();
+}
+
+function renderReviewCard() {
+  const card = review.current;
+  const wrap = document.createElement("div");
+  wrap.className = "flashcard";
+
+  const zh = document.createElement("div");
+  zh.className = "flashcard-zh";
+  zh.textContent = card.zh;
+
+  const tools = document.createElement("div");
+  tools.className = "flashcard-tools";
+  const hearBtn = document.createElement("button");
+  hearBtn.type = "button";
+  hearBtn.className = "replay-btn hear-card-btn";
+  hearBtn.textContent = "🔊 Hear word";
+  hearBtn.addEventListener("click", () => playTts(card.zh, hearBtn));
+  const slowBtn = document.createElement("button");
+  slowBtn.type = "button";
+  slowBtn.className = "replay-btn slow-btn";
+  slowBtn.textContent = "🐢 Slow";
+  slowBtn.addEventListener("click", () => playTts(card.zh, slowBtn, { rate: slowRate() }));
+  tools.append(hearBtn, slowBtn);
+
+  const answer = document.createElement("div");
+  answer.className = "flashcard-answer hidden";
+  const py = document.createElement("div");
+  py.className = "flashcard-pinyin";
+  py.textContent = card.pinyin || "";
+  const en = document.createElement("div");
+  en.className = "flashcard-en";
+  en.textContent = card.en || "";
+  const meta = document.createElement("div");
+  meta.className = "flashcard-meta";
+  const seen = Number(card.seen_count) || 1;
+  const reps = Number(card.reps) || 0;
+  meta.textContent = `Seen in chat ${seen}× · reviewed ${reps} time${reps === 1 ? "" : "s"}` +
+    (card.due_at ? "" : " · new word");
+  answer.append(py, en, meta);
+
+  const showBtn = document.createElement("button");
+  showBtn.type = "button";
+  showBtn.className = "primary-btn show-answer-btn";
+  showBtn.textContent = "Show answer";
+  showBtn.addEventListener("click", revealReviewAnswer);
+
+  const rating = document.createElement("div");
+  rating.className = "rating-row hidden";
+  const againBtn = document.createElement("button");
+  againBtn.type = "button";
+  againBtn.className = "rate-btn again";
+  againBtn.textContent = "Again";
+  againBtn.title = "Didn't remember — see it again this session (key 1)";
+  againBtn.addEventListener("click", () => rateReview("again"));
+  const knowBtn = document.createElement("button");
+  knowBtn.type = "button";
+  knowBtn.className = "rate-btn know";
+  knowBtn.textContent = "Know";
+  knowBtn.title = "Remembered — schedule the next review (key 2)";
+  knowBtn.addEventListener("click", () => rateReview("know"));
+  rating.append(againBtn, knowBtn);
+
+  const hint = document.createElement("p");
+  hint.className = "review-hint";
+  hint.textContent = "Space = show answer · 1 = Again · 2 = Know";
+
+  wrap.append(zh, tools, answer, showBtn, rating, hint);
+  reviewBody.appendChild(wrap);
+
+  const progress = document.createElement("div");
+  progress.className = "review-progress";
+  progress.textContent = `${review.queue.length} left in this round` +
+    (review.knownCount ? ` · ${review.knownCount} known` : "");
+  reviewBody.appendChild(progress);
+}
+
+function renderReviewDone() {
+  review.current = null;
+  review.answerShown = false;
+  const box = document.createElement("div");
+  box.className = "review-done";
+  const emoji = document.createElement("div");
+  emoji.className = "review-done-emoji";
+  emoji.textContent = review.total ? "🎉" : "📚";
+  const title = document.createElement("h3");
+  const info = document.createElement("p");
+  info.className = "review-done-text";
+  if (!review.total) {
+    title.textContent = "No words to review yet";
+    info.textContent = "Chat a little first — words from the tutor's replies land here, then come back to review them.";
+  } else if (review.knownCount) {
+    title.textContent = "All done for now!";
+    info.textContent = `Reviewed ${review.knownCount} word${review.knownCount === 1 ? "" : "s"}` +
+      (review.againCount ? ` · ${review.againCount} needed another look` : "") + ".";
+  } else {
+    title.textContent = "Nothing due right now";
+    info.textContent = review.nextDue
+      ? `Your next review is ${formatNextDue(review.nextDue)}.`
+      : "Your word bank is up to date.";
+  }
+  box.append(emoji, title, info);
+  reviewBody.appendChild(box);
+
+  if (review.total) {
+    const next = document.createElement("p");
+    next.className = "review-next";
+    if (review.due > 0) {
+      next.textContent = `${review.due} more word${review.due === 1 ? "" : "s"} due now.`;
+    } else if (review.nextDue) {
+      next.textContent = `Next review ${formatNextDue(review.nextDue)}.`;
+    } else {
+      next.textContent = "Nothing else scheduled.";
+    }
+    reviewBody.appendChild(next);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "review-done-actions";
+  if (review.due > 0) {
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "primary-btn";
+    moreBtn.textContent = `Review more (${review.due})`;
+    moreBtn.addEventListener("click", () => loadReviewQueue());
+    actions.appendChild(moreBtn);
+  }
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ghost-btn";
+  closeBtn.textContent = review.total ? "Close" : "Back to chat";
+  closeBtn.addEventListener("click", hideAllPanels);
+  actions.appendChild(closeBtn);
+  reviewBody.appendChild(actions);
+}
+
+function revealReviewAnswer() {
+  if (!review.current || review.answerShown) return;
+  review.answerShown = true;
+  const answer = reviewBody.querySelector(".flashcard-answer");
+  const rating = reviewBody.querySelector(".rating-row");
+  const showBtn = reviewBody.querySelector(".show-answer-btn");
+  if (answer) answer.classList.remove("hidden");
+  if (rating) rating.classList.remove("hidden");
+  if (showBtn) showBtn.classList.add("hidden");
+  // User gesture just happened — safe to pronounce the word while revealing it.
+  playTts(review.current.zh, null);
+}
+
+async function rateReview(rating) {
+  if (!review.current || !review.answerShown || review.busy) return;
+  const card = review.current;
+  review.busy = true;
+  reviewBody.querySelectorAll(".rate-btn").forEach(b => { b.disabled = true; });
+  try {
+    const resp = await fetch("/api/review", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ zh: card.zh, rating }),
+    });
+    if (!resp.ok) throw new Error(await readError(resp, `review ${resp.status}`));
+    const updated = await resp.json();
+    review.due = Number(updated.due) || 0;
+    review.total = Number(updated.total) || review.total;
+    review.nextDue = updated.next_due || null;
+    review.queue.shift();
+    if (rating === "know") {
+      review.knownCount++;
+      review.feedback = `“${card.zh}” saved — next review ${dueInLabel(Number(updated.interval_days) || 0)}.`;
+    } else {
+      review.againCount++;
+      // Put the word back at the end of this round so it gets another chance.
+      review.queue.push(Object.assign({}, card, updated));
+      review.feedback = `“${card.zh}” will come back later in this round, then again in 10 minutes.`;
+    }
+    renderReview();
+  } catch (err) {
+    showToast((err && err.message) || "Could not save review", true);
+    reviewBody.querySelectorAll(".rate-btn").forEach(b => { b.disabled = false; });
+  } finally {
+    review.busy = false;
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (reviewPanel.classList.contains("hidden") || !review.current) return;
+  const target = e.target;
+  const tag = (target && target.tagName ? target.tagName : "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return;
+  const onControl = !!(target && target.closest && target.closest("button, a"));
+  if (!review.answerShown && (e.key === " " || e.key === "Enter") && !onControl) {
+    e.preventDefault();
+    revealReviewAnswer();
+  } else if (review.answerShown && e.key === "1") {
+    e.preventDefault();
+    rateReview("again");
+  } else if (review.answerShown && e.key === "2") {
+    e.preventDefault();
+    rateReview("know");
+  }
+});
+
+// ---------------------------------------------------------------------------
 // History panel
 // ---------------------------------------------------------------------------
 async function openHistoryPanel() {
@@ -1130,7 +1523,9 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") hideAllPanels();
 });
 
+reviewBtn.addEventListener("click", openReviewPanel);
 vocabBtn.addEventListener("click", openVocabPanel);
+vocabReviewBtn.addEventListener("click", openReviewPanel);
 historyBtn.addEventListener("click", openHistoryPanel);
 settingsBtn.addEventListener("click", openSettingsPanel);
 
@@ -1156,6 +1551,16 @@ modeSeg.addEventListener("click", (e) => {
   btn.classList.add("active");
   state.mode = btn.dataset.mode;
   savePrefs();
+});
+
+maskSeg.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-mask]");
+  if (!btn) return;
+  if (btn.dataset.mask === "pinyin") state.hidePinyin = !state.hidePinyin;
+  else state.hideEnglish = !state.hideEnglish;
+  syncMaskButtons();
+  savePrefs();
+  applyMaskPrefs();
 });
 
 rateSlider.addEventListener("input", () => {

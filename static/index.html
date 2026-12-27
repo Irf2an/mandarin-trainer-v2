@@ -18,6 +18,7 @@
         </div>
       </div>
       <div class="header-actions">
+        <button id="review-btn" class="ghost-btn" title="Review your vocabulary with spaced repetition">🃏 Review</button>
         <button id="vocab-btn" class="ghost-btn" title="View your vocabulary bank">📚 Vocab</button>
         <button id="history-btn" class="ghost-btn" title="Browse past sessions">🕘 History</button>
         <button id="settings-btn" class="ghost-btn" title="Configure AI, speech recognition and voice">⚙️ Settings</button>
@@ -81,6 +82,16 @@
           <option value="hao">Hao (male)</option>
         </select>
       </div>
+
+      <div class="field">
+        <label>Hide for self-test</label>
+        <div class="seg" id="mask-seg">
+          <button type="button" data-mask="pinyin" aria-pressed="false"
+                  title="Blur pinyin — click any blurred line to peek">Pīnyīn</button>
+          <button type="button" data-mask="english" aria-pressed="false"
+                  title="Blur English — click any blurred line to peek">English</button>
+        </div>
+      </div>
     </section>
 
     <!-- Messages -->
@@ -110,8 +121,29 @@
       <h2>📚 Your Vocabulary Bank</h2>
       <button class="panel-close" data-closes="vocab-panel">✕</button>
     </div>
-    <div class="panel-body" id="vocab-list">
-      <p class="panel-empty">No words yet — start a conversation!</p>
+    <div class="panel-body">
+      <div class="panel-toolbar">
+        <a class="ghost-btn" href="/api/vocabulary/export?format=csv" download="mandarin-vocabulary.csv"
+           title="Download your word bank as a CSV spreadsheet">⬇ CSV</a>
+        <a class="ghost-btn" href="/api/vocabulary/export?format=anki" download="mandarin-vocabulary-anki.tsv"
+           title="Download an Anki-importable TSV (Hanzi, Pinyin, English)">⬇ Anki TSV</a>
+        <button id="vocab-review-btn" type="button" class="ghost-btn"
+                title="Review due words with spaced repetition">🃏 Review due</button>
+      </div>
+      <div id="vocab-list">
+        <p class="panel-empty">No words yet — start a conversation!</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Review panel -->
+  <div id="review-panel" class="side-panel hidden">
+    <div class="panel-header">
+      <h2>🃏 Vocabulary Review</h2>
+      <button class="panel-close" data-closes="review-panel">✕</button>
+    </div>
+    <div class="panel-body review-body" id="review-body">
+      <p class="panel-empty">Loading…</p>
     </div>
   </div>
 

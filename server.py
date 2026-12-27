@@ -14,10 +14,18 @@ v2.1 (phase 1 polish):
   - Health check no longer loads models
   - Safer uploads, validated scenarios/sessions, closed DB connections
   - Session summaries + delete, graceful fallbacks and clearer errors
+
+v2.2 (phase 2 — close the learning loop):
+  - Server-side pinyin via pypinyin (overrides LLM tones in replies, history, vocab)
+  - Vocabulary review API with spaced repetition (Again / Know, due dates in SQLite)
+  - CSV + Anki TSV export of the word bank
+  - Due words gently recycled into the chat prompt
 """
 
 import asyncio
+import csv
 import importlib.util
+import io
 import json
 import os
 import re
@@ -141,6 +149,87 @@ app = FastAPI(title="Language Learner v2")
 
 
 # ---------------------------------------------------------------------------
+# Pinyin — deterministic tone marks via pypinyin (never trust the LLM's tones)
+# ---------------------------------------------------------------------------
+
+_HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_HAN_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
+_PINYIN_PUNCT = {
+    "，": ",", "。": ".", "！": "!", "？": "?", "：": ":", "；": ";", "、": ",",
+    "（": "(", "）": ")", "【": "[", "】": "]", "“": '"', "”": '"',
+    "‘": "'", "’": "'", "…": "...", "～": "~",
+}
+_CLOSING_PUNCT = set(".,!?;:)]}\"'…—")
+
+
+def _append_pinyin_raw(out: str, raw: str) -> str:
+    """Append non-Han text (punctuation, numbers, Latin words) with tidy spacing."""
+    i, n = 0, len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch.isspace():
+            i += 1
+            continue
+        mapped = _PINYIN_PUNCT.get(ch, ch)
+        if mapped[0] in _CLOSING_PUNCT:
+            # Punctuation sticks to the previous word: "nǐ hǎo, " not "nǐ hǎo , ".
+            out = out.rstrip(" ") + mapped
+            i += 1
+            continue
+        # Keep a run of letters/digits together (e.g. "Hello", "123").
+        start = i
+        while i < n:
+            m = _PINYIN_PUNCT.get(raw[i], raw[i])
+            if raw[i].isspace() or m[0] in _CLOSING_PUNCT:
+                break
+            i += 1
+        word = "".join(_PINYIN_PUNCT.get(c, c) for c in raw[start:i])
+        if out and out[-1] not in " ([{":
+            out += " "
+        out += word
+    return out
+
+
+def pinyin_for_sentence(text: str) -> str:
+    """Tone-marked pinyin for Chinese text, with ASCII punctuation and sentence caps.
+
+    Returns "" when pypinyin is unavailable or the text has no Han characters, so
+    callers can fall back to whatever pinyin the LLM supplied.
+    """
+    text = (text or "").strip()
+    if not text or not _HAN_RE.search(text) or not _module_available("pypinyin"):
+        return ""
+    try:
+        from pypinyin import Style, lazy_pinyin
+    except Exception:
+        return ""
+
+    out = ""
+    pos = 0
+    for m in _HAN_RUN_RE.finditer(text):
+        out = _append_pinyin_raw(out, text[pos:m.start()])
+        for syl in lazy_pinyin(m.group(0), style=Style.TONE):
+            syl = (syl or "").strip()
+            if not syl:
+                continue
+            if out and not out.endswith(" ") and out[-1] not in " ([{":
+                out += " "
+            out += syl
+        pos = m.end()
+    out = _append_pinyin_raw(out, text[pos:])
+    out = re.sub(r"\s+", " ", out).strip()
+    # Capitalise the first letter of each sentence: "nǐ hǎo! huān yíng" -> "Nǐ hǎo! Huān yíng"
+    out = re.sub(r"(^|[.!?]\s+)([a-zü])", lambda m: m.group(1) + m.group(2).upper(), out)
+    return out
+
+
+def pinyin_for_word(text: str) -> str:
+    """Un-capped pinyin for a single vocabulary word, e.g. 欢迎 -> 'huān yíng'."""
+    out = pinyin_for_sentence(text)
+    return (out[0].lower() + out[1:]) if out else ""
+
+
+# ---------------------------------------------------------------------------
 # SQLite history
 # ---------------------------------------------------------------------------
 
@@ -184,15 +273,29 @@ def init_db() -> None:
                 FOREIGN KEY (session_id) REFERENCES sessions(id)
             );
             CREATE TABLE IF NOT EXISTS vocabulary (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                zh         TEXT NOT NULL,
-                pinyin     TEXT NOT NULL,
-                en         TEXT NOT NULL,
-                seen_count INTEGER NOT NULL DEFAULT 1,
-                last_seen  TEXT NOT NULL DEFAULT (datetime('now')),
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                zh            TEXT NOT NULL,
+                pinyin        TEXT NOT NULL,
+                en            TEXT NOT NULL,
+                seen_count    INTEGER NOT NULL DEFAULT 1,
+                last_seen     TEXT NOT NULL DEFAULT (datetime('now')),
+                reps          INTEGER NOT NULL DEFAULT 0,
+                lapses        INTEGER NOT NULL DEFAULT 0,
+                interval_days REAL NOT NULL DEFAULT 0,
+                due_at        TEXT,
                 UNIQUE(zh)
             );
         """)
+        # Forward-migrate word banks created before spaced-repetition review existed.
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(vocabulary)")}
+        for col, ddl in (
+            ("reps", "INTEGER NOT NULL DEFAULT 0"),
+            ("lapses", "INTEGER NOT NULL DEFAULT 0"),
+            ("interval_days", "REAL NOT NULL DEFAULT 0"),
+            ("due_at", "TEXT"),
+        ):
+            if col not in cols:
+                conn.execute(f"ALTER TABLE vocabulary ADD COLUMN {col} {ddl}")
 
 
 init_db()
@@ -709,14 +812,17 @@ def parse_llm_reply(content: str) -> dict:
             words = []
             for w in (obj.get("words") or [])[:8]:
                 if isinstance(w, dict) and w.get("zh"):
+                    zh_w = str(w.get("zh", "")).strip()[:40]
                     words.append({
-                        "zh": str(w.get("zh", "")).strip()[:40],
-                        "pinyin": str(w.get("pinyin", "")).strip()[:80],
+                        "zh": zh_w,
+                        # pypinyin gives deterministic tone marks; the LLM value is only a fallback.
+                        "pinyin": pinyin_for_word(zh_w) or str(w.get("pinyin", "")).strip()[:80],
                         "en": str(w.get("en", "")).strip()[:160],
                     })
+            zh = str(obj.get("zh", "")).strip()[:2000]
             return {
-                "zh":     str(obj.get("zh", "")).strip()[:2000],
-                "pinyin": str(obj.get("pinyin", "")).strip()[:2000],
+                "zh":     zh,
+                "pinyin": pinyin_for_sentence(zh) or str(obj.get("pinyin", "")).strip()[:2000],
                 "en":     str(obj.get("en", "")).strip()[:2000],
                 "note":   str(obj.get("note", "")).strip()[:1000],
                 "words":  words,
@@ -733,15 +839,16 @@ def _save_vocab(words: list[dict]) -> None:
         for w in words:
             if not w.get("zh"):
                 continue
+            py = pinyin_for_word(w["zh"]) or w.get("pinyin", "")
             conn.execute("""
                 INSERT INTO vocabulary (zh, pinyin, en, seen_count, last_seen)
                 VALUES (?, ?, ?, 1, datetime('now'))
                 ON CONFLICT(zh) DO UPDATE SET
                     seen_count = seen_count + 1,
                     last_seen  = datetime('now'),
-                    pinyin     = excluded.pinyin,
-                    en         = excluded.en
-            """, (w["zh"], w.get("pinyin", ""), w.get("en", "")))
+                    pinyin     = CASE WHEN excluded.pinyin != '' THEN excluded.pinyin ELSE vocabulary.pinyin END,
+                    en         = CASE WHEN excluded.en != '' THEN excluded.en ELSE vocabulary.en END
+            """, (w["zh"], py, w.get("en", "")))
 
 
 # ---------------------------------------------------------------------------
@@ -763,6 +870,11 @@ class TtsRequest(BaseModel):
     backend: str | None = None
     voice: str | None = None
     rate: float | None = None
+
+
+class ReviewRequest(BaseModel):
+    zh: str
+    rating: str   # "again" | "know"
 
 
 class NewSessionRequest(BaseModel):
@@ -1036,6 +1148,25 @@ def chat(req: ChatRequest):
         mode_instruction=MODE_INSTRUCTIONS[mode],
     )
 
+    # Gently recycle words that are due for review, like a spaced-repetition tutor would.
+    try:
+        with db() as conn:
+            due_rows = conn.execute(
+                """SELECT zh FROM vocabulary
+                   WHERE due_at IS NULL OR due_at <= datetime('now')
+                   ORDER BY CASE WHEN due_at IS NULL THEN 0 ELSE 1 END,
+                            seen_count DESC, last_seen DESC
+                   LIMIT 5"""
+            ).fetchall()
+        if due_rows:
+            system += (
+                "\nThe learner is reviewing these words: "
+                + ", ".join(r["zh"] for r in due_rows)
+                + ". If one or two of them fit naturally, reuse them in your reply; never force them."
+            )
+    except Exception:
+        pass
+
     turns = int(CONFIG.get("history_turns", 8))
     history = [
         {"role": h["role"], "content": h["content"]}
@@ -1145,6 +1276,15 @@ def _message_row(row: sqlite3.Row) -> dict:
             d["words"] = []
     else:
         d["words"] = []
+    if isinstance(d.get("words"), list):
+        for w in d["words"]:
+            if isinstance(w, dict) and w.get("zh"):
+                w["pinyin"] = pinyin_for_word(w["zh"]) or w.get("pinyin", "")
+    # Old saved replies may carry the LLM's pinyin — recompute it deterministically.
+    if d.get("zh"):
+        fixed = pinyin_for_sentence(d["zh"])
+        if fixed:
+            d["pinyin"] = fixed
     return d
 
 
@@ -1174,16 +1314,149 @@ def delete_session(session_id: str):
     return {"deleted": cur.rowcount > 0}
 
 
+_VOCAB_COLUMNS = (
+    "zh", "pinyin", "en", "seen_count", "last_seen",
+    "reps", "lapses", "interval_days", "due_at",
+)
+
+
+def _vocab_card(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    py = pinyin_for_word(d.get("zh", ""))
+    if py:
+        d["pinyin"] = py
+    return d
+
+
 @app.get("/api/vocabulary")
 def get_vocabulary(limit: int = 200):
     limit = max(1, min(limit, 1000))
     with db() as conn:
         rows = conn.execute(
-            """SELECT zh, pinyin, en, seen_count, last_seen
-               FROM vocabulary ORDER BY seen_count DESC, last_seen DESC LIMIT ?""",
+            f"""SELECT {', '.join(_VOCAB_COLUMNS)}
+                FROM vocabulary ORDER BY seen_count DESC, last_seen DESC LIMIT ?""",
             (limit,),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [_vocab_card(r) for r in rows]
+
+
+@app.get("/api/vocabulary/export")
+def export_vocabulary(format: str = "csv"):
+    """Download the word bank as a CSV spreadsheet or an Anki-importable TSV."""
+    fmt = (format or "csv").strip().lower()
+    if fmt not in ("csv", "anki", "tsv"):
+        raise HTTPException(status_code=400, detail="format must be 'csv' or 'anki'")
+    with db() as conn:
+        rows = conn.execute(
+            f"""SELECT {', '.join(_VOCAB_COLUMNS)}
+                FROM vocabulary ORDER BY zh"""
+        ).fetchall()
+    cards = [_vocab_card(r) for r in rows]
+
+    if fmt in ("anki", "tsv"):
+        def clean(value) -> str:
+            return re.sub(r"[\t\r\n]+", " ", str(value or "")).strip()
+        # Anki's Chinese note type: Hanzi <tab> Pinyin <tab> English
+        lines = ["\t".join((clean(c["zh"]), clean(c["pinyin"]), clean(c["en"]))) for c in cards]
+        body = ("\n".join(lines) + "\n") if lines else ""
+        return Response(
+            content=body.encode("utf-8"),
+            media_type="text/tab-separated-values; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="mandarin-vocabulary-anki.tsv"'},
+        )
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(_VOCAB_COLUMNS)
+    for c in cards:
+        writer.writerow(["" if c.get(k) is None else c.get(k) for k in _VOCAB_COLUMNS])
+    # UTF-8 BOM so Excel opens the Chinese text correctly.
+    body = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return Response(
+        content=body,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="mandarin-vocabulary.csv"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Vocabulary review — simple spaced repetition (Again / Know)
+# ---------------------------------------------------------------------------
+
+# Days until the next review after successive "Know" answers (then capped).
+REVIEW_INTERVALS = (1, 3, 7, 14, 30, 60, 120, 180)
+
+
+def _review_counts(conn) -> tuple[int, int, str | None]:
+    due = conn.execute(
+        "SELECT COUNT(*) FROM vocabulary WHERE due_at IS NULL OR due_at <= datetime('now')"
+    ).fetchone()[0]
+    total = conn.execute("SELECT COUNT(*) FROM vocabulary").fetchone()[0]
+    next_due = conn.execute(
+        "SELECT MIN(due_at) FROM vocabulary WHERE due_at IS NOT NULL AND due_at > datetime('now')"
+    ).fetchone()[0]
+    return int(due), int(total), next_due
+
+
+@app.get("/api/review")
+def get_review_queue(limit: int = 30):
+    limit = max(1, min(limit, 100))
+    with db() as conn:
+        due, total, next_due = _review_counts(conn)
+        rows = conn.execute(
+            f"""SELECT {', '.join(_VOCAB_COLUMNS)}
+                FROM vocabulary
+                WHERE due_at IS NULL OR due_at <= datetime('now')
+                ORDER BY CASE WHEN due_at IS NULL THEN 0 ELSE 1 END,
+                         due_at ASC, seen_count DESC, last_seen DESC
+                LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    return {
+        "cards": [_vocab_card(r) for r in rows],
+        "due": due,
+        "total": total,
+        "next_due": next_due,
+    }
+
+
+@app.post("/api/review")
+def review_word(req: ReviewRequest):
+    zh = (req.zh or "").strip()[:40]
+    rating = (req.rating or "").strip().lower()
+    if not zh:
+        raise HTTPException(status_code=400, detail="Missing word")
+    if rating not in ("again", "know"):
+        raise HTTPException(status_code=400, detail="rating must be 'again' or 'know'")
+    with db() as conn:
+        row = conn.execute(
+            "SELECT zh, reps FROM vocabulary WHERE zh = ?", (zh,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Word not found in your vocabulary bank")
+        reps = int(row["reps"] or 0)
+        if rating == "know":
+            interval = float(REVIEW_INTERVALS[min(reps, len(REVIEW_INTERVALS) - 1)])
+            reps += 1
+            conn.execute(
+                "UPDATE vocabulary SET reps = ?, interval_days = ?, due_at = datetime('now', ?) "
+                "WHERE zh = ?",
+                (reps, interval, f"+{int(interval)} days", zh),
+            )
+        else:
+            # Shown again later this session; also comes due again in 10 minutes.
+            conn.execute(
+                "UPDATE vocabulary SET reps = 0, lapses = lapses + 1, interval_days = 0, "
+                "due_at = datetime('now', '+10 minutes') WHERE zh = ?",
+                (zh,),
+            )
+        updated = conn.execute(
+            f"SELECT {', '.join(_VOCAB_COLUMNS)} FROM vocabulary WHERE zh = ?", (zh,)
+        ).fetchone()
+        due, total, next_due = _review_counts(conn)
+    card = _vocab_card(updated)
+    card.update({"rating": rating, "due": due, "total": total, "next_due": next_due})
+    return card
 
 
 # ---------------------------------------------------------------------------

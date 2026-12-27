@@ -4,6 +4,7 @@ uvicorn>=0.27
 python-multipart>=0.0.9
 requests>=2.31
 numpy>=2.0
+pypinyin>=0.50
 
 # LLM — Groq Cloud (local OpenAI-compatible servers need no extra package)
 groq>=0.9.0

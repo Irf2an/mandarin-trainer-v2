@@ -25,6 +25,9 @@ env/
 
 # Database — personal history, never commit
 history.db
+history.db-wal
+history.db-shm
+history.db-journal
 
 # Audio scratch files
 *.webm
