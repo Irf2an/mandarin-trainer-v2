@@ -1,0 +1,25 @@
+# Store text files with LF in the repository; check out platform-native endings.
+* text=auto
+
+# Binary formats git must never touch or try to diff.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.wav binary
+*.mp3 binary
+*.webm binary
+*.db binary
+*.sqlite binary
+*.zip binary
+*.bin binary
+*.gguf binary
+*.onnx binary
+*.pt binary
+*.pth binary
+*.safetensors binary
+
+# Shell scripts should keep LF so they work on any checkout.
+*.sh text eol=lf
+*.bat text eol=crlf
